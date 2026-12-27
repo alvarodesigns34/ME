@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
   CheckCircle2,
   Loader2,
@@ -21,23 +21,75 @@ interface AssistantSheetProps {
 }
 
 const SUGGESTED_PROMPTS = [
-  "¿Cuánto gasto mensualmente en suscripciones?",
-  "¿Qué proyectos tengo activos?",
+  "Dame un resumen rápido de mi día",
+  "¿Cuánto gasto al mes en suscripciones?",
   "¿Qué proyectos llevan tiempo sin actividad?",
-  "¿Qué tareas tengo hoy?",
+  "Analiza mis gastos de este mes frente al anterior",
+  "¿Cómo voy con mis objetivos?",
   "Resume mi actividad de este mes",
-  "¿Cómo he progresado en mis objetivos?",
 ];
 
 const ACTION_TYPE_LABELS: Record<PendingAIAction["type"], string> = {
-  create_idea: "Crear idea",
+  create_idea: "Guardar idea",
+  convert_idea_to_project: "Convertir idea en proyecto",
   create_project: "Crear proyecto",
+  update_project_status: "Cambiar estado de proyecto",
   create_task: "Crear tarea",
   complete_task: "Completar tarea",
+  create_goal: "Crear objetivo",
+  create_milestone: "Añadir hito",
+  complete_milestone: "Completar hito",
   create_transaction: "Registrar movimiento",
   create_subscription: "Crear suscripción",
+  update_subscription_status: "Actualizar suscripción",
   create_activity: "Registrar actividad",
 };
+
+function renderInlineBold(text: string): ReactNode[] {
+  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      return (
+        <strong key={idx} style={{ fontWeight: 600 }}>
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    return part;
+  });
+}
+
+function renderFormattedMessage(content: string) {
+  const lines = content.split("\n");
+  return lines.map((line, idx) => {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      return <div key={idx} style={{ height: 6 }} />;
+    }
+    if (trimmed.startsWith("- ") || trimmed.startsWith("• ")) {
+      return (
+        <div
+          key={idx}
+          style={{
+            display: "flex",
+            alignItems: "flex-start",
+            gap: 8,
+            paddingLeft: 2,
+            marginTop: idx > 0 ? 3 : 0,
+          }}
+        >
+          <span style={{ opacity: 0.65, lineHeight: 1.5 }}>•</span>
+          <span style={{ flex: 1 }}>{renderInlineBold(trimmed.slice(2))}</span>
+        </div>
+      );
+    }
+    return (
+      <div key={idx} style={{ marginTop: idx > 0 ? 3 : 0 }}>
+        {renderInlineBold(line)}
+      </div>
+    );
+  });
+}
 
 function getActionDetails(action: PendingAIAction): Array<{ label: string; value: string }> {
   const p = action.payload ?? {};
@@ -46,23 +98,36 @@ function getActionDetails(action: PendingAIAction): Array<{ label: string; value
   ];
   if (p.title) details.push({ label: "Título", value: String(p.title) });
   if (p.name) details.push({ label: "Nombre", value: String(p.name) });
+  if (p.task_title) details.push({ label: "Tarea", value: String(p.task_title) });
+  if (p.idea_title) details.push({ label: "Idea", value: String(p.idea_title) });
+  if (p.milestone_title) details.push({ label: "Hito", value: String(p.milestone_title) });
+  if (p.subscription_name) details.push({ label: "Suscripción", value: String(p.subscription_name) });
+  if (p.project_name) details.push({ label: "Proyecto", value: String(p.project_name) });
+  if (p.goal_title) details.push({ label: "Objetivo", value: String(p.goal_title) });
+  if (p.status) details.push({ label: "Nuevo estado", value: String(p.status) });
   if (p.description) details.push({ label: "Detalle", value: String(p.description) });
+  if (p.content) details.push({ label: "Contenido", value: String(p.content) });
   if (p.amount !== undefined) {
     const kind = p.type === "income" ? "Ingreso" : "Gasto";
-    details.push({ label: kind, value: String(p.amount) });
+    const cur = p.currency ? ` ${String(p.currency)}` : "";
+    details.push({ label: kind, value: `${String(p.amount)}${cur}` });
   }
   if (p.price !== undefined) {
+    const cur = p.currency ? ` ${String(p.currency)}` : "";
     details.push({
       label: "Precio",
-      value: `${String(p.price)}${p.billing_frequency ? ` · ${String(p.billing_frequency)}` : ""}`,
+      value: `${String(p.price)}${cur}${p.billing_frequency ? ` · ${String(p.billing_frequency)}` : ""}`,
     });
   }
   if (p.category) details.push({ label: "Categoría", value: String(p.category) });
+  if (p.priority) details.push({ label: "Prioridad", value: String(p.priority) });
+  if (p.recurrence && p.recurrence !== "ninguna") {
+    details.push({ label: "Recurrencia", value: String(p.recurrence) });
+  }
   if (p.due_date) details.push({ label: "Fecha límite", value: String(p.due_date) });
   if (p.target_date) details.push({ label: "Fecha objetivo", value: String(p.target_date) });
   if (p.transaction_date) details.push({ label: "Fecha", value: String(p.transaction_date) });
   if (p.next_renewal_date) details.push({ label: "Renovación", value: String(p.next_renewal_date) });
-  if (p.task_id) details.push({ label: "ID de tarea", value: String(p.task_id).slice(0, 8) + "…" });
   return details;
 }
 
@@ -381,10 +446,12 @@ export function AssistantSheet({ open, onClose }: AssistantSheetProps) {
                     color: msg.role === "user" ? "#FFFFFF" : "var(--ink-primary)",
                     fontSize: "var(--text-sm)",
                     lineHeight: 1.55,
-                    whiteSpace: "pre-wrap",
+                    whiteSpace: msg.role === "user" ? "pre-wrap" : "normal",
                   }}
                 >
-                  {msg.content}
+                  {msg.role === "assistant"
+                    ? renderFormattedMessage(msg.content)
+                    : msg.content}
                 </div>
 
                 {msg.pending_action && (

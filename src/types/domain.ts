@@ -231,11 +231,17 @@ export interface ActivityEntry {
 export interface PendingAIAction {
   type:
     | "create_idea"
+    | "convert_idea_to_project"
     | "create_project"
+    | "update_project_status"
     | "create_task"
     | "complete_task"
+    | "create_goal"
+    | "create_milestone"
+    | "complete_milestone"
     | "create_transaction"
     | "create_subscription"
+    | "update_subscription_status"
     | "create_activity";
   summary: string;
   payload: Record<string, unknown>;
