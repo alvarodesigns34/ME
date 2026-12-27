@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>ME — Sin conexión</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+      }
+      body {
+        margin: 0;
+        min-height: 100dvh;
+        display: grid;
+        place-items: center;
+        padding: 24px;
+        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif;
+        background: #090b10;
+        color: #f5f7fa;
+      }
+      @media (prefers-color-scheme: light) {
+        body {
+          background: #f2f4f8;
+          color: #0b0d12;
+        }
+        .card {
+          background: rgba(255, 255, 255, 0.72);
+          border-color: rgba(15, 23, 42, 0.08);
+        }
+      }
+      .card {
+        max-width: 380px;
+        width: 100%;
+        padding: 32px 24px;
+        border-radius: 28px;
+        text-align: center;
+        background: rgba(28, 32, 42, 0.64);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        backdrop-filter: blur(28px) saturate(180%);
+        -webkit-backdrop-filter: blur(28px) saturate(180%);
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 24px;
+        letter-spacing: -0.02em;
+      }
+      p {
+        margin: 0 0 24px;
+        font-size: 15px;
+        line-height: 1.5;
+        opacity: 0.72;
+      }
+      button {
+        appearance: none;
+        border: none;
+        padding: 12px 22px;
+        border-radius: 999px;
+        background: #007aff;
+        color: #fff;
+        font-size: 15px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <h1>Sin conexión</h1>
+      <p>
+        ME necesita conexión a internet para sincronizar tus datos cifrados con Supabase y consultar el asistente.
+      </p>
+      <button onclick="window.location.reload()">Reintentar</button>
+    </main>
+  </body>
+</html>

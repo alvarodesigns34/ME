@@ -1,0 +1,393 @@
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import {
+  CheckCircle2,
+  Loader2,
+  Send,
+  ShieldAlert,
+  Sparkles,
+  XCircle,
+} from "lucide-react";
+import { supabase } from "../../lib/supabase";
+import { useMeData } from "../../context/MeDataContext";
+import { useToast } from "../../context/ToastContext";
+import { GlassModal } from "../../components/ui/GlassModal";
+import type { AIMessage, PendingAIAction } from "../../types/domain";
+
+interface AssistantSheetProps {
+  open: boolean;
+  onClose: () => void;
+}
+
+const SUGGESTED_PROMPTS = [
+  "¿Cuánto gasto mensualmente en suscripciones?",
+  "¿Qué proyectos tengo activos?",
+  "¿Qué proyectos llevan tiempo sin actividad?",
+  "¿Qué tareas tengo hoy?",
+  "Resume mi actividad de este mes",
+  "¿Cómo he progresado en mis objetivos?",
+];
+
+export function AssistantSheet({ open, onClose }: AssistantSheetProps) {
+  const { isCloudConfigured, isLocalPreview, isOnline, refreshAll } = useMeData();
+  const { showToast } = useToast();
+
+  const [conversationId, setConversationId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<AIMessage[]>([]);
+  const [input, setInput] = useState("");
+  const [sending, setSending] = useState(false);
+  const [confirmingId, setConfirmingId] = useState<string | null>(null);
+  const [statusNote, setStatusNote] = useState<string | null>(null);
+
+  const listEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    listEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, sending]);
+
+  // Check Edge Function health when opened in cloud mode
+  useEffect(() => {
+    if (!open || !supabase || isLocalPreview || !isCloudConfigured) return;
+    let mounted = true;
+    supabase.functions
+      .invoke("me-assistant", { body: { mode: "health" } })
+      .then(({ data, error }) => {
+        if (!mounted) return;
+        if (error) {
+          setStatusNote(
+            "La Edge Function me-assistant aún no está desplegada o accesible en Supabase.",
+          );
+        } else if (data && data.mistral_configured === false) {
+          setStatusNote(
+            "Falta configurar el secreto MISTRAL_API_KEY en Supabase Edge Functions para activar respuestas de Mistral.",
+          );
+        } else {
+          setStatusNote(null);
+        }
+      })
+      .catch(() => {
+        if (mounted) {
+          setStatusNote("No se pudo verificar el estado del asistente en el servidor.");
+        }
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [isCloudConfigured, isLocalPreview, open]);
+
+  async function sendPrompt(text: string) {
+    const trimmed = text.trim();
+    if (!trimmed || sending) return;
+
+    if (!isOnline) {
+      showToast("El asistente con Mistral requiere conexión a internet.", "error");
+      return;
+    }
+
+    if (!supabase || !isCloudConfigured || isLocalPreview) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `u-${Date.now()}`,
+          role: "user",
+          content: trimmed,
+          created_at: new Date().toISOString(),
+        },
+        {
+          id: `a-${Date.now() + 1}`,
+          role: "assistant",
+          content:
+            "El asistente de Mistral funciona exclusivamente a través de la Edge Function segura en Supabase para nunca exponer tu clave API en el navegador. Conecta tu proyecto Supabase y añade el secreto MISTRAL_API_KEY para utilizarlo con tus datos reales.",
+          created_at: new Date().toISOString(),
+        },
+      ]);
+      setInput("");
+      return;
+    }
+
+    const tempUserMsg: AIMessage = {
+      id: `u-${Date.now()}`,
+      role: "user",
+      content: trimmed,
+      created_at: new Date().toISOString(),
+    };
+    setMessages((prev) => [...prev, tempUserMsg]);
+    setInput("");
+    setSending(true);
+
+    try {
+      const { data, error } = await supabase.functions.invoke("me-assistant", {
+        body: {
+          mode: "chat",
+          conversation_id: conversationId ?? undefined,
+          message: trimmed,
+        },
+      });
+
+      if (error || data?.error) {
+        const msg =
+          data?.error ||
+          error?.message ||
+          "No se pudo conectar con el asistente en este momento.";
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `err-${Date.now()}`,
+            role: "assistant",
+            content: msg,
+            created_at: new Date().toISOString(),
+          },
+        ]);
+        return;
+      }
+
+      if (data.conversation_id) setConversationId(data.conversation_id);
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: data.message_id || `a-${Date.now()}`,
+          role: "assistant",
+          content: data.reply,
+          pending_action: data.pending_action ?? null,
+          action_status: data.pending_action ? "pending" : null,
+          model: data.model ?? null,
+          created_at: data.created_at ?? new Date().toISOString(),
+        },
+      ]);
+    } finally {
+      setSending(false);
+    }
+  }
+
+  async function handleConfirmAction(messageId: string, action: PendingAIAction) {
+    if (!supabase || confirmingId) return;
+    setConfirmingId(messageId);
+    try {
+      const { data, error } = await supabase.functions.invoke("me-assistant", {
+        body: {
+          mode: "confirm_action",
+          message_id: messageId,
+          action,
+        },
+      });
+      if (error || data?.error) {
+        showToast(data?.error || "No se pudo ejecutar la acción.", "error");
+        setMessages((prev) =>
+          prev.map((m) => (m.id === messageId ? { ...m, action_status: "failed" } : m)),
+        );
+        return;
+      }
+
+      setMessages((prev) =>
+        prev.map((m) => (m.id === messageId ? { ...m, action_status: "confirmed" } : m)),
+      );
+      showToast(data?.message || "Acción ejecutada.", "success");
+      await refreshAll();
+    } finally {
+      setConfirmingId(null);
+    }
+  }
+
+  function handleCancelAction(messageId: string) {
+    setMessages((prev) =>
+      prev.map((m) => (m.id === messageId ? { ...m, action_status: "cancelled" } : m)),
+    );
+    showToast("Acción cancelada. No se modificó ningún dato.", "info");
+  }
+
+  function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    sendPrompt(input);
+  }
+
+  return (
+    <GlassModal
+      open={open}
+      title="Asistente ME"
+      subtitle={
+        isCloudConfigured && !isLocalPreview
+          ? "Impulsado por Mistral · Conectado a tus datos reales en Supabase"
+          : "Impulsado por Mistral · Modo local (requiere conexión a Supabase)"
+      }
+      onClose={onClose}
+      wide
+    >
+      <div style={{ display: "flex", flexDirection: "column", gap: 14, minHeight: 360 }}>
+        {statusNote && (
+          <div
+            className="glass-subtle"
+            style={{
+              padding: "12px 14px",
+              display: "flex",
+              alignItems: "flex-start",
+              gap: 10,
+              fontSize: "var(--text-xs)",
+              color: "var(--warning)",
+            }}
+          >
+            <ShieldAlert size={16} style={{ flexShrink: 0, marginTop: 1 }} />
+            <span>{statusNote}</span>
+          </div>
+        )}
+
+        {/* Messages Area */}
+        <div
+          style={{
+            flex: 1,
+            display: "flex",
+            flexDirection: "column",
+            gap: 12,
+            maxHeight: "48dvh",
+            overflowY: "auto",
+            paddingRight: 4,
+          }}
+        >
+          {messages.length === 0 ? (
+            <div style={{ display: "flex", flexDirection: "column", gap: 14, padding: "8px 0" }}>
+              <p style={{ margin: 0, fontSize: "var(--text-sm)", color: "var(--ink-secondary)" }}>
+                Pregunta sobre tus proyectos, tareas, suscripciones, gastos reales, objetivos o actividad.
+                Cualquier cambio en tus datos requerirá tu confirmación explícita.
+              </p>
+              <div className="me-chips">
+                {SUGGESTED_PROMPTS.map((q) => (
+                  <button
+                    key={q}
+                    type="button"
+                    className="me-chip"
+                    onClick={() => sendPrompt(q)}
+                  >
+                    <Sparkles size={11} style={{ marginRight: 5, verticalAlign: "-1px" }} />
+                    {q}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            messages.map((msg) => (
+              <div
+                key={msg.id}
+                style={{
+                  alignSelf: msg.role === "user" ? "flex-end" : "flex-start",
+                  maxWidth: "88%",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 8,
+                }}
+              >
+                <div
+                  className={msg.role === "user" ? "" : "glass-subtle"}
+                  style={{
+                    padding: "11px 15px",
+                    borderRadius: "var(--radius-md)",
+                    background: msg.role === "user" ? "var(--accent)" : undefined,
+                    color: msg.role === "user" ? "#FFFFFF" : "var(--ink-primary)",
+                    fontSize: "var(--text-sm)",
+                    lineHeight: 1.55,
+                    whiteSpace: "pre-wrap",
+                  }}
+                >
+                  {msg.content}
+                </div>
+
+                {msg.pending_action && (
+                  <div
+                    className="glass-surface"
+                    style={{
+                      padding: 14,
+                      borderRadius: "var(--radius-md)",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 10,
+                    }}
+                  >
+                    <div style={{ fontSize: "var(--text-xs)", fontWeight: 600, color: "var(--accent)" }}>
+                      Confirmación requerida
+                    </div>
+                    <div style={{ fontSize: "var(--text-sm)", fontWeight: 500 }}>
+                      {msg.pending_action.summary}
+                    </div>
+                    {msg.action_status === "pending" ? (
+                      <div style={{ display: "flex", gap: 8 }}>
+                        <button
+                          type="button"
+                          className="me-btn me-btn-primary me-btn-sm"
+                          disabled={confirmingId === msg.id}
+                          onClick={() => handleConfirmAction(msg.id, msg.pending_action!)}
+                        >
+                          <CheckCircle2 size={14} />
+                          {confirmingId === msg.id ? "Ejecutando…" : "Confirmar acción"}
+                        </button>
+                        <button
+                          type="button"
+                          className="me-btn me-btn-glass me-btn-sm"
+                          disabled={confirmingId === msg.id}
+                          onClick={() => handleCancelAction(msg.id)}
+                        >
+                          <XCircle size={14} /> Cancelar
+                        </button>
+                      </div>
+                    ) : (
+                      <span
+                        className={`me-badge ${
+                          msg.action_status === "confirmed"
+                            ? "me-badge-positive"
+                            : msg.action_status === "failed"
+                              ? "me-badge-danger"
+                              : ""
+                        }`}
+                        style={{ alignSelf: "flex-start" }}
+                      >
+                        {msg.action_status === "confirmed"
+                          ? "Acción confirmada y guardada"
+                          : msg.action_status === "failed"
+                            ? "Error al ejecutar"
+                            : "Acción cancelada"}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+            ))
+          )}
+          {sending && (
+            <div
+              className="glass-subtle"
+              style={{
+                alignSelf: "flex-start",
+                padding: "10px 14px",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 8,
+                fontSize: "var(--text-xs)",
+                color: "var(--ink-secondary)",
+              }}
+            >
+              <Loader2 size={14} style={{ animation: "spin 1s linear infinite" }} />
+              Consultando tus datos reales en Supabase…
+            </div>
+          )}
+          <div ref={listEndRef} />
+        </div>
+
+        {/* Input Composer */}
+        <form onSubmit={handleSubmit} style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <input
+            className="me-input"
+            style={{ borderRadius: "var(--radius-pill)" }}
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            placeholder="Pregúntale a ME sobre tus datos…"
+            disabled={sending}
+          />
+          <button
+            type="submit"
+            className="me-btn me-btn-primary"
+            disabled={!input.trim() || sending}
+            aria-label="Enviar mensaje"
+          >
+            <Send size={15} />
+          </button>
+        </form>
+      </div>
+    </GlassModal>
+  );
+}

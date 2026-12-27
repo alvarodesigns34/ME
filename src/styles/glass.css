@@ -1,0 +1,259 @@
+/* ============================================================================
+   ME — Base Reset, Atmospheric Light Field & Liquid Glass Optical Surfaces
+   ============================================================================ */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html {
+  font-family: var(--font-sans);
+  font-size: 16px;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  background-color: var(--bg-canvas);
+  color: var(--ink-primary);
+  overscroll-behavior-y: none;
+}
+
+body {
+  margin: 0;
+  min-height: 100dvh;
+  background-color: var(--bg-canvas);
+  color: var(--ink-primary);
+  line-height: 1.45;
+  overflow-x: hidden;
+}
+
+/* Soft, sculpted Apple ambient light behind translucent Liquid Glass */
+.me-ambient-bg {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(58% 46% at 12% 4%, var(--bg-orb-1), transparent 72%),
+    radial-gradient(52% 44% at 90% 10%, var(--bg-orb-2), transparent 70%),
+    radial-gradient(44% 38% at 54% 36%, var(--bg-orb-4), transparent 74%),
+    radial-gradient(64% 52% at 50% 98%, var(--bg-orb-3), transparent 76%),
+    var(--bg-canvas);
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ============================================================================
+   Liquid Glass Optical Surfaces
+   ============================================================================ */
+
+.glass-surface {
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+  background: var(--glass-bg);
+  background-image: var(--glass-sheen);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-lg);
+  box-shadow:
+    inset 0 1px 0.5px var(--glass-rim-top),
+    inset 0 -1px 0.5px var(--glass-rim-bottom),
+    var(--shadow-glass);
+  backdrop-filter: blur(36px) saturate(210%);
+  -webkit-backdrop-filter: blur(36px) saturate(210%);
+  transition:
+    transform var(--dur-fast) var(--ease-spring),
+    border-color var(--dur-fast) var(--ease-smooth),
+    box-shadow var(--dur-base) var(--ease-smooth),
+    background-color var(--dur-base) var(--ease-smooth);
+}
+
+.glass-surface-interactive:hover {
+  border-color: var(--glass-border-strong);
+  transform: translateY(-1px);
+}
+
+.glass-surface-interactive:active {
+  transform: scale(0.985);
+}
+
+.glass-subtle {
+  position: relative;
+  min-width: 0;
+  background: var(--glass-bg-subtle);
+  border: 1px solid var(--divider);
+  border-radius: var(--radius-md);
+  box-shadow: inset 0 1px 0 var(--glass-rim-top);
+  backdrop-filter: blur(20px) saturate(165%);
+  -webkit-backdrop-filter: blur(20px) saturate(165%);
+}
+
+.glass-elevated {
+  position: relative;
+  background: var(--glass-bg-elevated);
+  background-image: var(--glass-sheen);
+  border: 1px solid var(--glass-border-strong);
+  border-radius: var(--radius-xl);
+  box-shadow:
+    inset 0 1.25px 0.75px var(--glass-rim-top),
+    inset 0 -0.75px 0.5px var(--glass-rim-bottom),
+    var(--shadow-sheet);
+  backdrop-filter: blur(44px) saturate(225%);
+  -webkit-backdrop-filter: blur(44px) saturate(225%);
+}
+
+/* Floating iOS 26 Liquid Glass Pill Dock */
+.glass-dock {
+  position: relative;
+  background: var(--glass-bg-dock);
+  background-image: var(--glass-sheen);
+  border: 1px solid var(--glass-border-strong);
+  border-radius: var(--radius-pill);
+  box-shadow:
+    inset 0 1.5px 1px var(--glass-rim-top),
+    inset 0 -1px 0.75px var(--glass-rim-bottom),
+    var(--shadow-dock);
+  backdrop-filter: blur(44px) saturate(240%);
+  -webkit-backdrop-filter: blur(44px) saturate(240%);
+}
+
+/* Segmented Liquid Glass Control */
+.glass-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--glass-bg-subtle);
+  border: 1px solid var(--glass-border);
+  box-shadow:
+    inset 0 1px 0 var(--glass-rim-top),
+    0 2px 10px -4px rgba(15, 23, 42, 0.08);
+  backdrop-filter: blur(24px) saturate(185%);
+  -webkit-backdrop-filter: blur(24px) saturate(185%);
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.glass-segmented::-webkit-scrollbar {
+  display: none;
+}
+
+.glass-segmented-btn {
+  position: relative;
+  padding: 7px 14px;
+  border-radius: var(--radius-pill);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+  transition:
+    color var(--dur-fast) var(--ease-smooth),
+    background-color var(--dur-base) var(--ease-spring),
+    box-shadow var(--dur-base) var(--ease-spring),
+    transform var(--dur-fast) var(--ease-spring);
+}
+
+@media (max-width: 430px) {
+  .glass-segmented-btn {
+    padding: 7px 11px;
+    font-size: 0.8rem;
+  }
+}
+
+.glass-segmented-btn:hover {
+  color: var(--ink-primary);
+}
+
+.glass-segmented-btn:active {
+  transform: scale(0.96);
+}
+
+.glass-segmented-btn[data-active="true"] {
+  background: var(--glass-bg-pill-active);
+  color: var(--ink-primary);
+  font-weight: 600;
+  box-shadow:
+    inset 0 1px 0 var(--glass-rim-top),
+    0 2px 10px -2px rgba(15, 23, 42, 0.11);
+}
+
+/* Smooth view entrance */
+@keyframes meFadeSlide {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.me-view-enter {
+  animation: meFadeSlide var(--dur-base) var(--ease-spring) both;
+}
+
+@keyframes meShimmer {
+  0%,
+  100% {
+    opacity: 0.42;
+  }
+  50% {
+    opacity: 0.78;
+  }
+}
+
+.me-skeleton {
+  background: var(--neutral-soft);
+  border-radius: var(--radius-sm);
+  animation: meShimmer 1.5s ease-in-out infinite;
+}
+
+@keyframes spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

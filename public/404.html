@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>ME — Redirigiendo…</title>
+    <script>
+      (function () {
+        var base = "/ME/";
+        var path = window.location.pathname.replace(/^\/ME\/?/, "");
+        var target = base + (path ? "#/" + path : "#/inicio");
+        window.location.replace(target);
+      })();
+    </script>
+  </head>
+  <body></body>
+</html>
