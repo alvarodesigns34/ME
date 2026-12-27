@@ -78,6 +78,7 @@ export interface Profile {
   preferred_currency: CurrencyCode;
   theme_preference: ThemePreference;
   dashboard_config: DashboardConfig;
+  is_authorized?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -230,9 +231,11 @@ export interface ActivityEntry {
 export interface PendingAIAction {
   type:
     | "create_idea"
+    | "create_project"
     | "create_task"
     | "complete_task"
     | "create_transaction"
+    | "create_subscription"
     | "create_activity";
   summary: string;
   payload: Record<string, unknown>;

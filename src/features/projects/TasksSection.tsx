@@ -60,6 +60,7 @@ export function TasksSection() {
           (t) =>
             !t.is_completed &&
             (t.is_today_priority ||
+              t.priority === "urgente" ||
               (t.due_date !== null && t.due_date <= todayIso)),
         );
       case "proximas":
@@ -80,7 +81,7 @@ export function TasksSection() {
     if (!quickTitle.trim()) return;
     await createTask({
       title: quickTitle.trim(),
-      due_date: filter === "hoy" ? todayIso : null,
+      due_date: filter === "hoy" ? getTodayIso() : null,
       is_today_priority: filter === "hoy",
     });
     setQuickTitle("");
@@ -90,7 +91,7 @@ export function TasksSection() {
     setEditing(null);
     setTitle("");
     setDescription("");
-    setDueDate(todayIso);
+    setDueDate(getTodayIso());
     setPriority("media");
     setCategory("Personal");
     setProjectId("");
@@ -128,12 +129,10 @@ export function TasksSection() {
       recurrence,
       is_today_priority: isTodayPriority,
     };
-    if (editing) {
-      await updateTask(editing.id, payload);
-    } else {
-      await createTask(payload);
-    }
-    setModalOpen(false);
+    const ok = editing
+      ? await updateTask(editing.id, payload)
+      : Boolean(await createTask(payload));
+    if (ok) setModalOpen(false);
   }
 
   return (
@@ -176,7 +175,7 @@ export function TasksSection() {
             border: "none",
             background: "transparent",
             outline: "none",
-            fontSize: "var(--text-base)",
+            fontSize: "1rem",
           }}
         />
         <button

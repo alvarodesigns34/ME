@@ -27,6 +27,7 @@ import {
   getGreeting,
   getMonthKey,
   getTodayIso,
+  pluralize,
 } from "../../lib/format";
 import { computeGoalProgress, computeProjectProgress } from "../../lib/progress";
 import {
@@ -103,8 +104,8 @@ export function HomeView({ onNavigate }: HomeViewProps) {
   };
 
   const saveDashboardLayout = async () => {
-    await updateDashboardConfig({ modules: draftModules });
-    setCustomizeOpen(false);
+    const ok = await updateDashboardConfig({ modules: draftModules });
+    if (ok) setCustomizeOpen(false);
   };
 
   // Real computed metrics
@@ -143,13 +144,18 @@ export function HomeView({ onNavigate }: HomeViewProps) {
   );
 
   const monthFinance = useMemo(
-    () => computeMonthlyFinance(transactions, monthKey),
-    [transactions, monthKey],
+    () => computeMonthlyFinance(transactions, monthKey, currency),
+    [transactions, monthKey, currency],
   );
 
   const subSummary = useMemo(
-    () => computeSubscriptionSummary(subscriptions, todayIso, 30),
-    [subscriptions, todayIso],
+    () => computeSubscriptionSummary(subscriptions, todayIso, 30, currency),
+    [subscriptions, todayIso, currency],
+  );
+
+  const renewalsToDisplay = useMemo(
+    () => [...subSummary.overdueRenewals, ...subSummary.upcomingRenewals].slice(0, 4),
+    [subSummary.overdueRenewals, subSummary.upcomingRenewals],
   );
 
   const recentActivity = useMemo(() => activities.slice(0, 5), [activities]);
@@ -317,7 +323,18 @@ export function HomeView({ onNavigate }: HomeViewProps) {
                 <CheckSquare size={18} style={{ color: "var(--ink-secondary)" }} />
                 Tareas pendientes
               </h2>
-              <span className="me-badge tabular">{pendingTasks.length} abiertas</span>
+              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <span className="me-badge tabular">
+                  {pluralize(pendingTasks.length, "abierta", "abiertas")}
+                </span>
+                <button
+                  type="button"
+                  className="me-btn me-btn-ghost me-btn-sm"
+                  onClick={() => onNavigate("proyectos", "tareas")}
+                >
+                  Ver <ArrowUpRight size={13} />
+                </button>
+              </div>
             </div>
             {pendingTasks.length === 0 ? (
               <p style={{ margin: 0, fontSize: "var(--text-sm)", color: "var(--ink-secondary)" }}>
@@ -347,7 +364,7 @@ export function HomeView({ onNavigate }: HomeViewProps) {
                       </span>
                     </div>
                     {t.due_date && (
-                      <span className="me-card-meta tabular">
+                      <span className="me-card-meta tabular" style={{ flexShrink: 0 }}>
                         {formatHumanDate(t.due_date)}
                       </span>
                     )}
@@ -391,10 +408,10 @@ export function HomeView({ onNavigate }: HomeViewProps) {
                       style={{ width: "100%", textAlign: "left", flexDirection: "column", alignItems: "stretch", gap: 8 }}
                     >
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                        <span style={{ fontWeight: 600, fontSize: "var(--text-base)" }}>
+                        <span style={{ fontWeight: 600, fontSize: "var(--text-base)", minWidth: 0 }}>
                           {project.name}
                         </span>
-                        <span className="me-badge tabular">
+                        <span className="me-badge tabular" style={{ flexShrink: 0 }}>
                           {progress.hasTrackedWork
                             ? `${progress.percent}%`
                             : "Sin ítems"}
@@ -433,25 +450,32 @@ export function HomeView({ onNavigate }: HomeViewProps) {
                 Gestionar <ArrowUpRight size={14} />
               </button>
             </div>
-            {subSummary.upcomingRenewals.length === 0 ? (
+            {renewalsToDisplay.length === 0 ? (
               <p style={{ margin: 0, fontSize: "var(--text-sm)", color: "var(--ink-secondary)" }}>
                 Sin renovaciones previstas en los próximos 30 días.
               </p>
             ) : (
               <div className="me-list">
-                {subSummary.upcomingRenewals.slice(0, 4).map((sub) => (
+                {renewalsToDisplay.map((sub) => (
                   <div key={sub.id} className="me-row">
-                    <div>
+                    <div style={{ minWidth: 0 }}>
                       <div style={{ fontWeight: 600, fontSize: "var(--text-sm)" }}>
                         {sub.name}
                       </div>
-                      <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-tertiary)" }}>
-                        {sub.daysUntil === 0
-                          ? "Renueva hoy"
-                          : `En ${sub.daysUntil} día${sub.daysUntil === 1 ? "" : "s"} · ${formatHumanDate(sub.next_renewal_date)}`}
+                      <div
+                        style={{
+                          fontSize: "var(--text-xs)",
+                          color: sub.daysUntil < 0 ? "var(--danger)" : "var(--ink-tertiary)",
+                        }}
+                      >
+                        {sub.daysUntil < 0
+                          ? `Vencida hace ${pluralize(Math.abs(sub.daysUntil), "día", "días")} · ${formatHumanDate(sub.next_renewal_date)}`
+                          : sub.daysUntil === 0
+                            ? "Renueva hoy"
+                            : `En ${pluralize(sub.daysUntil, "día", "días")} · ${formatHumanDate(sub.next_renewal_date)}`}
                       </div>
                     </div>
-                    <span className="tabular" style={{ fontWeight: 600, fontSize: "var(--text-sm)" }}>
+                    <span className="tabular" style={{ fontWeight: 600, fontSize: "var(--text-sm)", flexShrink: 0 }}>
                       {formatCurrency(sub.price, sub.currency)}
                     </span>
                   </div>
@@ -497,11 +521,14 @@ export function HomeView({ onNavigate }: HomeViewProps) {
                       className="me-row"
                       style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}
                     >
-                      <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
-                        <span style={{ fontWeight: 600, fontSize: "var(--text-sm)" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+                        <span style={{ fontWeight: 600, fontSize: "var(--text-sm)", minWidth: 0 }}>
                           {goal.title}
                         </span>
-                        <span className="me-badge me-badge-positive tabular">
+                        <span
+                          className="me-badge me-badge-positive tabular"
+                          style={{ flexShrink: 0, alignSelf: "flex-start", lineHeight: 1.2 }}
+                        >
                           {prog.percent}%
                         </span>
                       </div>
@@ -542,27 +569,35 @@ export function HomeView({ onNavigate }: HomeViewProps) {
               </p>
             ) : (
               <div className="me-list">
-                {recentIdeas.map((idea) => (
-                  <div key={idea.id} className="me-row">
-                    <div style={{ minWidth: 0 }}>
-                      <div
-                        style={{
-                          fontWeight: 500,
-                          fontSize: "var(--text-sm)",
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
-                        }}
-                      >
-                        {idea.title}
+                {recentIdeas.map((idea) => {
+                  const shortStatus =
+                    idea.status === "convertida"
+                      ? "En proyecto"
+                      : IDEA_STATUS_LABELS[idea.status];
+                  return (
+                    <div key={idea.id} className="me-row">
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div
+                          style={{
+                            fontWeight: 500,
+                            fontSize: "var(--text-sm)",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {idea.title}
+                        </div>
+                        <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-tertiary)", marginTop: 2 }}>
+                          {idea.category}
+                        </div>
                       </div>
-                      <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-tertiary)" }}>
-                        {idea.category}
-                      </div>
+                      <span className="me-badge" style={{ flexShrink: 0 }}>
+                        {shortStatus}
+                      </span>
                     </div>
-                    <span className="me-badge">{IDEA_STATUS_LABELS[idea.status]}</span>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </section>

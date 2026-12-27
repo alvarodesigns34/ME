@@ -137,28 +137,28 @@ export function IdeasView({ onOpenProject }: IdeasViewProps) {
       .map((t) => t.trim())
       .filter(Boolean);
 
-    if (editing) {
-      await updateIdea(editing.id, {
-        title: title.trim(),
-        description: description.trim(),
-        category: category.trim() || "General",
-        tags,
-        priority,
-        idea_date: ideaDate,
-        status,
-      });
-    } else {
-      await createIdea({
-        title: title.trim(),
-        description: description.trim(),
-        category: category.trim() || "General",
-        tags,
-        priority,
-        idea_date: ideaDate,
-        status,
-      });
-    }
-    setModalOpen(false);
+    const ok = editing
+      ? await updateIdea(editing.id, {
+          title: title.trim(),
+          description: description.trim(),
+          category: category.trim() || "General",
+          tags,
+          priority,
+          idea_date: ideaDate,
+          status,
+        })
+      : Boolean(
+          await createIdea({
+            title: title.trim(),
+            description: description.trim(),
+            category: category.trim() || "General",
+            tags,
+            priority,
+            idea_date: ideaDate,
+            status,
+          }),
+        );
+    if (ok) setModalOpen(false);
   }
 
   async function handleConfirmConvert() {
@@ -222,7 +222,7 @@ export function IdeasView({ onOpenProject }: IdeasViewProps) {
             border: "none",
             background: "transparent",
             outline: "none",
-            fontSize: "var(--text-base)",
+            fontSize: "1rem",
           }}
         />
         <button

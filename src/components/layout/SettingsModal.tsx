@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { LogOut, Monitor, Moon, ShieldCheck, Smartphone, Sun } from "lucide-react";
+import { Download, LogOut, Monitor, Moon, ShieldCheck, Smartphone, Sun } from "lucide-react";
 import { useMeData } from "../../context/MeDataContext";
 import { useTheme } from "../../context/ThemeContext";
 import { GlassModal } from "../ui/GlassModal";
@@ -17,6 +17,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
     isCloudConfigured,
     isLocalPreview,
     updateProfile,
+    exportUserDataJson,
     signOut,
   } = useMeData();
   const { preference, setPreference } = useTheme();
@@ -26,23 +27,34 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
     profile?.preferred_currency ?? "EUR",
   );
   const [themePref, setThemePref] = useState<ThemePreference>(preference);
+  const [initialThemePref, setInitialThemePref] = useState<ThemePreference>(preference);
 
   useEffect(() => {
     if (!open) return;
     setDisplayName(profile?.display_name ?? "");
     setCurrency(profile?.preferred_currency ?? "EUR");
     setThemePref(preference);
-  }, [open, preference, profile]);
+    setInitialThemePref(preference);
+    // Intentionally capture snapshot only when modal opens
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  function handleCancel() {
+    if (themePref !== initialThemePref) {
+      setPreference(initialThemePref);
+    }
+    onClose();
+  }
 
   async function handleSave(e: FormEvent) {
     e.preventDefault();
     setPreference(themePref);
-    await updateProfile({
+    const ok = await updateProfile({
       display_name: displayName.trim(),
       preferred_currency: currency,
       theme_preference: themePref,
     });
-    onClose();
+    if (ok) onClose();
   }
 
   return (
@@ -54,7 +66,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
           ? "Modo de prueba local (sin sincronización nube)"
           : user?.email ?? "Cuenta personal"
       }
-      onClose={onClose}
+      onClose={handleCancel}
       footer={
         <>
           <button
@@ -68,7 +80,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
           >
             <LogOut size={15} /> {isLocalPreview ? "Salir" : "Cerrar sesión"}
           </button>
-          <button type="button" className="me-btn me-btn-glass" onClick={onClose}>
+          <button type="button" className="me-btn me-btn-glass" onClick={handleCancel}>
             Cancelar
           </button>
           <button type="submit" form="settings-form" className="me-btn me-btn-primary">
@@ -133,7 +145,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
           style={{ padding: 14, display: "flex", flexDirection: "column", gap: 8, fontSize: "var(--text-xs)", color: "var(--ink-secondary)" }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: 8, color: "var(--ink-primary)", fontWeight: 600 }}>
-            <Smartphone size={14} style={{ color: "var(--accent)" }} />
+            <Smartphone size={14} style={{ color: "var(--accent)", flexShrink: 0 }} />
             Instalar ME en iPhone (Safari)
           </div>
           <span>
@@ -141,6 +153,23 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
             <strong>Añadir a pantalla de inicio</strong> para abrir ME a pantalla completa como aplicación independiente.
           </span>
         </div>
+
+        <button
+          type="button"
+          className="me-btn me-btn-glass"
+          style={{
+            justifyContent: "flex-start",
+            maxWidth: "100%",
+            minWidth: 0,
+            overflow: "hidden",
+          }}
+          onClick={exportUserDataJson}
+        >
+          <Download size={15} style={{ flexShrink: 0 }} />
+          <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+            Exportar copia de seguridad (JSON)
+          </span>
+        </button>
 
         <div
           style={{
@@ -151,10 +180,10 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
             color: "var(--ink-tertiary)",
           }}
         >
-          <ShieldCheck size={14} />
+          <ShieldCheck size={14} style={{ flexShrink: 0 }} />
           <span>
             {isCloudConfigured && !isLocalPreview
-              ? "Conectado a Supabase con Row Level Security activo."
+              ? "Cuenta autorizada · Protección bcrypt + RLS en Supabase."
               : "Ejecutándose en modo local temporal sin sincronización remota."}
           </span>
         </div>

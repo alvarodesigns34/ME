@@ -3,6 +3,8 @@ import { useRegisterSW } from "virtual:pwa-register/react";
 import { ThemeProvider } from "./context/ThemeContext";
 import { ToastProvider } from "./context/ToastContext";
 import { MeDataProvider, useMeData } from "./context/MeDataContext";
+import { ErrorBoundary } from "./components/ui/ErrorBoundary";
+import { SpotlightSearch } from "./components/ui/SpotlightSearch";
 import { AuthScreen } from "./components/auth/AuthScreen";
 import { AppShell } from "./components/layout/AppShell";
 import { SettingsModal } from "./components/layout/SettingsModal";
@@ -41,46 +43,82 @@ function parseHashRoute(): { section: NavSection; projectId: string | null } {
 }
 
 function MeAppInner() {
-  const { authLoading, dataLoading, user, isLocalPreview } = useMeData();
+  const {
+    authLoading,
+    dataLoading,
+    user,
+    isAuthorized,
+    authGateStatus,
+    isLocalPreview,
+    refreshAll,
+    signOut,
+  } = useMeData();
 
   const initialRoute = parseHashRoute();
   const [section, setSection] = useState<NavSection>(initialRoute.section);
   const [projectsSubTab, setProjectsSubTab] = useState<ProjectsSubTab>("proyectos");
   const [financeSubTab, setFinanceSubTab] = useState<FinanceSubTab>("resumen");
+  const [financeMonthOverride, setFinanceMonthOverride] = useState<string | undefined>(
+    undefined,
+  );
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(
     initialRoute.projectId,
   );
   const [assistantOpen, setAssistantOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+
+  const canUseApp = Boolean((user && isAuthorized) || isLocalPreview);
 
   const {
     needRefresh: [needRefresh],
     updateServiceWorker,
   } = useRegisterSW();
 
-  // Sync URL hash for seamless GitHub Pages & iOS PWA reloads
+  // Global Cmd+K / Ctrl+K Spotlight Search shortcut (only when authenticated & authorized)
+  useEffect(() => {
+    if (!canUseApp) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setSearchOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [canUseApp]);
+
   const syncHash = useCallback((nextSection: NavSection, projectId: string | null = null) => {
     const nextHash =
       nextSection === "proyectos" && projectId
         ? `#/proyectos/${projectId}`
         : `#/${nextSection}`;
     if (window.location.hash !== nextHash) {
-      window.history.replaceState(null, "", nextHash);
+      window.history.pushState(null, "", nextHash);
     }
   }, []);
 
   useEffect(() => {
-    const onHashChange = () => {
+    const onRouteChange = () => {
       const parsed = parseHashRoute();
       setSection(parsed.section);
       setSelectedProjectId(parsed.projectId);
     };
-    window.addEventListener("hashchange", onHashChange);
-    return () => window.removeEventListener("hashchange", onHashChange);
+    window.addEventListener("hashchange", onRouteChange);
+    window.addEventListener("popstate", onRouteChange);
+    return () => {
+      window.removeEventListener("hashchange", onRouteChange);
+      window.removeEventListener("popstate", onRouteChange);
+    };
   }, []);
 
   const handleNavigate = useCallback(
-    (nextSection: NavSection, subTab?: string, projectId?: string) => {
+    (
+      nextSection: NavSection,
+      subTab?: string,
+      projectId?: string,
+      monthKey?: string,
+    ) => {
       setSection(nextSection);
       if (nextSection === "proyectos") {
         if (subTab === "tareas" || subTab === "objetivos" || subTab === "proyectos") {
@@ -97,6 +135,9 @@ function MeAppInner() {
         ) {
           setFinanceSubTab(subTab);
         }
+        if (monthKey) {
+          setFinanceMonthOverride(monthKey);
+        }
         setSelectedProjectId(null);
         syncHash(nextSection, null);
       } else {
@@ -108,7 +149,10 @@ function MeAppInner() {
     [syncHash],
   );
 
-  if (authLoading) {
+  if (
+    authLoading ||
+    (user && !isLocalPreview && authGateStatus === "checking")
+  ) {
     return (
       <div
         style={{
@@ -117,6 +161,7 @@ function MeAppInner() {
           minHeight: "100dvh",
           display: "grid",
           placeItems: "center",
+          padding: 20,
         }}
       >
         <div
@@ -125,8 +170,60 @@ function MeAppInner() {
         >
           <div className="me-brand-mark">ME</div>
           <span style={{ color: "var(--ink-secondary)", fontSize: "var(--text-sm)" }}>
-            Preparando tu espacio…
+            Verificando tu espacio privado…
           </span>
+        </div>
+      </div>
+    );
+  }
+
+  if (user && !isLocalPreview && authGateStatus === "error") {
+    return (
+      <div
+        style={{
+          position: "relative",
+          zIndex: 1,
+          minHeight: "100dvh",
+          display: "grid",
+          placeItems: "center",
+          padding: 20,
+        }}
+      >
+        <div
+          className="glass-elevated"
+          style={{
+            padding: 28,
+            maxWidth: 380,
+            width: "100%",
+            display: "flex",
+            flexDirection: "column",
+            gap: 14,
+            textAlign: "center",
+          }}
+        >
+          <div className="me-brand-mark" style={{ margin: "0 auto" }}>ME</div>
+          <h2 className="me-title" style={{ fontSize: "1.2rem" }}>
+            Sin conexión con Supabase
+          </h2>
+          <p className="me-subtitle" style={{ fontSize: "var(--text-sm)" }}>
+            No se pudo verificar tu perfil en este momento. Comprueba tu conexión e inténtalo de nuevo.
+          </p>
+          <div style={{ display: "flex", gap: 10, justifyContent: "center", marginTop: 4 }}>
+            <button
+              type="button"
+              className="me-btn me-btn-primary"
+              onClick={() => refreshAll()}
+            >
+              Reintentar
+            </button>
+            <button
+              type="button"
+              className="me-btn me-btn-glass"
+              onClick={() => signOut()}
+            >
+              Cerrar sesión
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -136,6 +233,10 @@ function MeAppInner() {
     return <AuthScreen />;
   }
 
+  if (user && authGateStatus === "unauthorized" && !isLocalPreview) {
+    return <AuthScreen requireAccountAuthorization />;
+  }
+
   return (
     <>
       <AppShell
@@ -143,13 +244,18 @@ function MeAppInner() {
         onSelectSection={(next) => handleNavigate(next)}
         onOpenAssistant={() => setAssistantOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSearch={() => setSearchOpen(true)}
         updateAvailable={needRefresh}
         onApplyUpdate={() => updateServiceWorker(true)}
       >
         {dataLoading ? (
           <div className="me-grid-2" aria-label="Cargando datos">
             {[1, 2, 3, 4].map((n) => (
-              <div key={n} className="glass-surface me-card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <div
+                key={n}
+                className="glass-surface me-card"
+                style={{ display: "flex", flexDirection: "column", gap: 12 }}
+              >
                 <div className="me-skeleton" style={{ height: 18, width: "45%" }} />
                 <div className="me-skeleton" style={{ height: 48, width: "100%" }} />
                 <div className="me-skeleton" style={{ height: 48, width: "100%" }} />
@@ -179,6 +285,7 @@ function MeAppInner() {
               <FinanceView
                 activeSubTab={financeSubTab}
                 onChangeSubTab={setFinanceSubTab}
+                externalMonthKey={financeMonthOverride}
               />
             )}
             {section === "actividad" && <ActivityView />}
@@ -186,6 +293,11 @@ function MeAppInner() {
         )}
       </AppShell>
 
+      <SpotlightSearch
+        open={searchOpen}
+        onClose={() => setSearchOpen(false)}
+        onNavigate={handleNavigate}
+      />
       <AssistantSheet open={assistantOpen} onClose={() => setAssistantOpen(false)} />
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
     </>
@@ -194,13 +306,15 @@ function MeAppInner() {
 
 export default function App() {
   return (
-    <ThemeProvider>
-      <ToastProvider>
-        <MeDataProvider>
-          <div className="me-ambient-bg" aria-hidden="true" />
-          <MeAppInner />
-        </MeDataProvider>
-      </ToastProvider>
-    </ThemeProvider>
+    <ErrorBoundary>
+      <ThemeProvider>
+        <ToastProvider>
+          <MeDataProvider>
+            <div className="me-ambient-bg" aria-hidden="true" />
+            <MeAppInner />
+          </MeDataProvider>
+        </ToastProvider>
+      </ThemeProvider>
+    </ErrorBoundary>
   );
 }

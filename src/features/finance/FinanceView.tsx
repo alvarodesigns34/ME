@@ -1,8 +1,9 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   ArrowDownLeft,
   ArrowUpRight,
   CalendarClock,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   CreditCard,
@@ -15,10 +16,12 @@ import {
   Wallet,
 } from "lucide-react";
 import { useMeData } from "../../context/MeDataContext";
+import { useToast } from "../../context/ToastContext";
 import {
   computeMonthlyEvolution,
   computeMonthlyFinance,
   computeSubscriptionSummary,
+  computeSubscriptionTotalsByCurrency,
   getPreviousMonthKey,
   getSubscriptionAnnualCost,
   getSubscriptionMonthlyCost,
@@ -30,6 +33,8 @@ import {
   formatMonthLabel,
   getMonthKey,
   getTodayIso,
+  parseDecimalInput,
+  pluralize,
 } from "../../lib/format";
 import {
   BILLING_FREQUENCY_LABELS,
@@ -62,9 +67,14 @@ export type FinanceSubTab = "resumen" | "movimientos" | "suscripciones" | "calen
 interface FinanceViewProps {
   activeSubTab: FinanceSubTab;
   onChangeSubTab: (tab: FinanceSubTab) => void;
+  externalMonthKey?: string;
 }
 
-export function FinanceView({ activeSubTab, onChangeSubTab }: FinanceViewProps) {
+export function FinanceView({
+  activeSubTab,
+  onChangeSubTab,
+  externalMonthKey,
+}: FinanceViewProps) {
   const {
     profile,
     transactions,
@@ -76,22 +86,34 @@ export function FinanceView({ activeSubTab, onChangeSubTab }: FinanceViewProps) 
     createSubscription,
     updateSubscription,
     deleteSubscription,
+    recordSubscriptionPayment,
     createCategory,
   } = useMeData();
+  const { showToast } = useToast();
 
   const defaultCurrency: CurrencyCode = profile?.preferred_currency ?? "EUR";
   const todayIso = getTodayIso();
 
-  const [selectedMonth, setSelectedMonth] = useState<string>(() => getMonthKey());
+  const [selectedMonth, setSelectedMonth] = useState<string>(
+    () => externalMonthKey ?? getMonthKey(),
+  );
   const [txTypeFilter, setTxTypeFilter] = useState<"todos" | TransactionType>("todos");
   const [txSearch, setTxSearch] = useState("");
   const [subStatusFilter, setSubStatusFilter] = useState<"todas" | SubscriptionStatus>("todas");
+  const [recordingSubId, setRecordingSubId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (externalMonthKey) {
+      setSelectedMonth(externalMonthKey);
+    }
+  }, [externalMonthKey]);
 
   // Transaction modal state
   const [txModalOpen, setTxModalOpen] = useState(false);
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
   const [txType, setTxType] = useState<TransactionType>("expense");
   const [txAmount, setTxAmount] = useState("");
+  const [txCurrency, setTxCurrency] = useState<CurrencyCode>(defaultCurrency);
   const [txDescription, setTxDescription] = useState("");
   const [txCategory, setTxCategory] = useState("Alimentación");
   const [txDate, setTxDate] = useState(todayIso);
@@ -125,24 +147,29 @@ export function FinanceView({ activeSubTab, onChangeSubTab }: FinanceViewProps) 
   };
 
   const monthSummary = useMemo(
-    () => computeMonthlyFinance(transactions, selectedMonth),
-    [transactions, selectedMonth],
+    () => computeMonthlyFinance(transactions, selectedMonth, defaultCurrency),
+    [transactions, selectedMonth, defaultCurrency],
   );
 
   const prevMonthKey = useMemo(() => getPreviousMonthKey(selectedMonth), [selectedMonth]);
   const prevMonthSummary = useMemo(
-    () => computeMonthlyFinance(transactions, prevMonthKey),
-    [transactions, prevMonthKey],
+    () => computeMonthlyFinance(transactions, prevMonthKey, defaultCurrency),
+    [transactions, prevMonthKey, defaultCurrency],
   );
 
   const evolution = useMemo(
-    () => computeMonthlyEvolution(transactions, 6, selectedMonth),
-    [transactions, selectedMonth],
+    () => computeMonthlyEvolution(transactions, 6, selectedMonth, defaultCurrency),
+    [transactions, selectedMonth, defaultCurrency],
   );
 
   const subSummary = useMemo(
-    () => computeSubscriptionSummary(subscriptions, todayIso, 30),
-    [subscriptions, todayIso],
+    () => computeSubscriptionSummary(subscriptions, todayIso, 30, defaultCurrency),
+    [subscriptions, todayIso, defaultCurrency],
+  );
+
+  const subsByCurrency = useMemo(
+    () => computeSubscriptionTotalsByCurrency(subscriptions),
+    [subscriptions],
   );
 
   const upcomingSchedule = useMemo(
@@ -188,9 +215,10 @@ export function FinanceView({ activeSubTab, onChangeSubTab }: FinanceViewProps) 
     setEditingTx(null);
     setTxType(type);
     setTxAmount("");
+    setTxCurrency(defaultCurrency);
     setTxDescription("");
     setTxCategory(type === "income" ? "Nómina" : "Alimentación");
-    setTxDate(todayIso);
+    setTxDate(getTodayIso());
     setTxPeriodicity("unico");
     setTxNotes("");
     setNewCustomCategory("");
@@ -200,7 +228,8 @@ export function FinanceView({ activeSubTab, onChangeSubTab }: FinanceViewProps) 
   function openEditTransaction(tx: Transaction) {
     setEditingTx(tx);
     setTxType(tx.type);
-    setTxAmount(String(tx.amount));
+    setTxAmount(String(tx.amount).replace(".", ","));
+    setTxCurrency(tx.currency);
     setTxDescription(tx.description);
     setTxCategory(tx.category);
     setTxDate(tx.transaction_date);
@@ -212,13 +241,17 @@ export function FinanceView({ activeSubTab, onChangeSubTab }: FinanceViewProps) 
 
   async function handleSaveTransaction(e: FormEvent) {
     e.preventDefault();
-    const numericAmount = Number(txAmount.replace(",", "."));
-    if (!Number.isFinite(numericAmount) || numericAmount <= 0 || !txDescription.trim()) return;
+    const numericAmount = parseDecimalInput(txAmount);
+    if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+      showToast("Introduce una cantidad válida mayor que 0 (ej. 12,50).", "error");
+      return;
+    }
+    if (!txDescription.trim()) return;
 
     const payload = {
       type: txType,
       amount: numericAmount,
-      currency: defaultCurrency,
+      currency: txCurrency,
       description: txDescription.trim(),
       category: txCategory.trim() || "General",
       transaction_date: txDate,
@@ -226,12 +259,11 @@ export function FinanceView({ activeSubTab, onChangeSubTab }: FinanceViewProps) 
       notes: txNotes.trim(),
     };
 
-    if (editingTx) {
-      await updateTransaction(editingTx.id, payload);
-    } else {
-      await createTransaction(payload);
-    }
-    setTxModalOpen(false);
+    const ok = editingTx
+      ? await updateTransaction(editingTx.id, payload)
+      : Boolean(await createTransaction(payload));
+
+    if (ok) setTxModalOpen(false);
   }
 
   async function handleAddCustomCategory() {
@@ -256,7 +288,7 @@ export function FinanceView({ activeSubTab, onChangeSubTab }: FinanceViewProps) 
     setSubFrequency("mensual");
     setSubCustomValue("2");
     setSubCustomUnit("meses");
-    setSubRenewalDate(todayIso);
+    setSubRenewalDate(getTodayIso());
     setSubCategory("Software");
     setSubStatus("activa");
     setSubNotes("");
@@ -267,7 +299,7 @@ export function FinanceView({ activeSubTab, onChangeSubTab }: FinanceViewProps) 
     setEditingSub(sub);
     setSubName(sub.name);
     setSubDescription(sub.description);
-    setSubPrice(String(sub.price));
+    setSubPrice(String(sub.price).replace(".", ","));
     setSubCurrency(sub.currency);
     setSubFrequency(sub.billing_frequency);
     setSubCustomValue(String(sub.custom_interval_value ?? 1));
@@ -281,8 +313,14 @@ export function FinanceView({ activeSubTab, onChangeSubTab }: FinanceViewProps) 
 
   async function handleSaveSubscription(e: FormEvent) {
     e.preventDefault();
-    const price = Number(subPrice.replace(",", "."));
-    if (!Number.isFinite(price) || price <= 0 || !subName.trim()) return;
+    const price = parseDecimalInput(subPrice);
+    if (!Number.isFinite(price) || price <= 0) {
+      showToast("Introduce un precio válido mayor que 0 (ej. 9,99).", "error");
+      return;
+    }
+    if (!subName.trim()) return;
+
+    const parsedInterval = Math.max(1, Math.round(Number(subCustomValue) || 1));
 
     const payload = {
       name: subName.trim(),
@@ -290,8 +328,7 @@ export function FinanceView({ activeSubTab, onChangeSubTab }: FinanceViewProps) 
       price,
       currency: subCurrency,
       billing_frequency: subFrequency,
-      custom_interval_value:
-        subFrequency === "personalizada" ? Math.max(1, Number(subCustomValue) || 1) : null,
+      custom_interval_value: subFrequency === "personalizada" ? parsedInterval : null,
       custom_interval_unit: subFrequency === "personalizada" ? subCustomUnit : null,
       next_renewal_date: subRenewalDate,
       category: subCategory.trim() || "Software",
@@ -299,17 +336,26 @@ export function FinanceView({ activeSubTab, onChangeSubTab }: FinanceViewProps) 
       notes: subNotes.trim(),
     };
 
-    if (editingSub) {
-      await updateSubscription(editingSub.id, payload);
-    } else {
-      await createSubscription(payload);
+    const ok = editingSub
+      ? await updateSubscription(editingSub.id, payload)
+      : Boolean(await createSubscription(payload));
+
+    if (ok) setSubModalOpen(false);
+  }
+
+  async function handleRecordPayment(sub: Subscription) {
+    if (recordingSubId) return;
+    setRecordingSubId(sub.id);
+    try {
+      await recordSubscriptionPayment(sub);
+    } finally {
+      setRecordingSubId(null);
     }
-    setSubModalOpen(false);
   }
 
   const netDelta = monthSummary.netBalance - prevMonthSummary.netBalance;
   const upcoming30Total = upcomingSchedule
-    .filter((ev) => ev.daysUntil <= 30)
+    .filter((ev) => ev.daysUntil >= 0 && ev.daysUntil <= 30 && ev.currency === defaultCurrency)
     .reduce((sum, ev) => sum + ev.amount, 0);
 
   return (
@@ -354,15 +400,15 @@ export function FinanceView({ activeSubTab, onChangeSubTab }: FinanceViewProps) 
           gap: 12,
         }}
       >
-        <div className="glass-segmented" role="tablist" aria-label="Vistas financieras">
+        <div className="glass-segmented me-finance-tabs" role="tablist" aria-label="Vistas financieras">
           {(
             [
-              ["resumen", "Resumen"],
-              ["movimientos", "Movimientos"],
-              ["suscripciones", "Suscripciones"],
-              ["calendario", "Calendario"],
-            ] as Array<[FinanceSubTab, string]>
-          ).map(([key, label]) => (
+              ["resumen", "Resumen", "Resumen"],
+              ["movimientos", "Movimientos", "Movim."],
+              ["suscripciones", "Suscripciones", "Suscrip."],
+              ["calendario", "Calendario", "Pagos"],
+            ] as Array<[FinanceSubTab, string, string]>
+          ).map(([key, fullLabel, shortLabel]) => (
             <button
               key={key}
               type="button"
@@ -372,7 +418,8 @@ export function FinanceView({ activeSubTab, onChangeSubTab }: FinanceViewProps) 
               data-active={activeSubTab === key}
               onClick={() => onChangeSubTab(key)}
             >
-              {label}
+              <span className="me-tab-full">{fullLabel}</span>
+              <span className="me-tab-short">{shortLabel}</span>
             </button>
           ))}
         </div>
@@ -474,6 +521,29 @@ export function FinanceView({ activeSubTab, onChangeSubTab }: FinanceViewProps) 
               </div>
             </div>
           </div>
+
+          {monthSummary.hasOtherCurrencies && (
+            <div
+              className="glass-subtle"
+              style={{
+                padding: "10px 14px",
+                fontSize: "var(--text-xs)",
+                color: "var(--ink-secondary)",
+                display: "flex",
+                flexWrap: "wrap",
+                gap: 10,
+                alignItems: "center",
+              }}
+            >
+              <strong>Otras divisas en {formatMonthLabel(selectedMonth)}:</strong>
+              {monthSummary.otherCurrencies.map((oc) => (
+                <span key={oc.currency} className="me-badge tabular">
+                  {oc.currency}: +{formatCurrency(oc.income, oc.currency)} / −
+                  {formatCurrency(oc.expenses, oc.currency)}
+                </span>
+              ))}
+            </div>
+          )}
 
           <div className="me-grid-2">
             <section className="glass-surface me-card">
@@ -611,14 +681,18 @@ export function FinanceView({ activeSubTab, onChangeSubTab }: FinanceViewProps) 
       {/* ---------------- SUSCRIPCIONES ---------------- */}
       {activeSubTab === "suscripciones" && (
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-          <div className="me-grid-3">
+          <div className="me-grid-3 me-kpi-3-ipad">
             <div className="glass-surface me-card-compact">
               <div className="me-kpi-label">Coste mensual normalizado</div>
               <div className="me-kpi-value tabular">
                 {formatCurrency(subSummary.monthlyNormalizedTotal, defaultCurrency)}
               </div>
               <div className="me-kpi-sub">
-                Solo suscripciones activas ({subSummary.activeCount}) · separado de pagos reales
+                {subsByCurrency.length > 1
+                  ? subsByCurrency
+                      .map((c) => `${formatCurrency(c.monthly, c.currency)}/mes`)
+                      .join(" · ")
+                  : `Solo activas (${subSummary.activeCount}) · separado de pagos reales`}
               </div>
             </div>
             <div className="glass-surface me-card-compact">
@@ -627,7 +701,8 @@ export function FinanceView({ activeSubTab, onChangeSubTab }: FinanceViewProps) 
                 {formatCurrency(subSummary.annualNormalizedTotal, defaultCurrency)}
               </div>
               <div className="me-kpi-sub">
-                {subSummary.pausedCount} pausadas · {subSummary.cancelledCount} canceladas
+                {pluralize(subSummary.pausedCount, "pausada", "pausadas")} ·{" "}
+                {pluralize(subSummary.cancelledCount, "cancelada", "canceladas")}
               </div>
             </div>
             <div className="glass-surface me-card-compact">
@@ -636,7 +711,10 @@ export function FinanceView({ activeSubTab, onChangeSubTab }: FinanceViewProps) 
                 {formatCurrency(upcoming30Total, defaultCurrency)}
               </div>
               <div className="me-kpi-sub">
-                {subSummary.upcomingRenewals.length} cobros previstos
+                {pluralize(subSummary.upcomingRenewals.length, "cobro previsto", "cobros previstos")}
+                {subSummary.overdueRenewals.length > 0
+                  ? ` · ${pluralize(subSummary.overdueRenewals.length, "vencida", "vencidas")}`
+                  : ""}
               </div>
             </div>
           </div>
@@ -687,6 +765,7 @@ export function FinanceView({ activeSubTab, onChangeSubTab }: FinanceViewProps) 
               {filteredSubscriptions.map((sub) => {
                 const monthlyEq = getSubscriptionMonthlyCost(sub);
                 const annualEq = getSubscriptionAnnualCost(sub);
+                const isOverdue = sub.status === "activa" && sub.next_renewal_date < todayIso;
                 return (
                   <article
                     key={sub.id}
@@ -751,14 +830,26 @@ export function FinanceView({ activeSubTab, onChangeSubTab }: FinanceViewProps) 
                         alignItems: "center",
                         gap: 8,
                         fontSize: "var(--text-xs)",
-                        color: "var(--ink-secondary)",
+                        color: isOverdue ? "var(--danger)" : "var(--ink-secondary)",
                       }}
                     >
                       <span>
-                        {sub.category} · Próx.:{" "}
+                        {sub.category} · {isOverdue ? "Vencida:" : "Próx.:"}{" "}
                         <strong className="tabular">{formatHumanDate(sub.next_renewal_date)}</strong>
                       </span>
-                      <div style={{ display: "flex", gap: 4 }}>
+                      <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
+                        {sub.status === "activa" && (
+                          <button
+                            type="button"
+                            className="me-btn me-btn-glass me-btn-sm"
+                            disabled={recordingSubId === sub.id}
+                            onClick={() => handleRecordPayment(sub)}
+                            title="Registra este cobro como gasto real de hoy y avanza la próxima renovación"
+                          >
+                            <CheckCircle2 size={13} style={{ color: "var(--positive)" }} />
+                            {recordingSubId === sub.id ? "Guardando…" : "Cobro"}
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="me-icon-btn"
@@ -793,7 +884,9 @@ export function FinanceView({ activeSubTab, onChangeSubTab }: FinanceViewProps) 
               <CalendarClock size={18} style={{ color: "var(--warning)" }} />
               Próximos pagos (60 días)
             </h2>
-            <span className="me-badge tabular">{upcomingSchedule.length} pagos</span>
+            <span className="me-badge tabular">
+              {pluralize(upcomingSchedule.length, "pago", "pagos")}
+            </span>
           </div>
 
           {upcomingSchedule.length === 0 ? (
@@ -808,11 +901,18 @@ export function FinanceView({ activeSubTab, onChangeSubTab }: FinanceViewProps) 
                 <div key={ev.id} className="me-row">
                   <div>
                     <div style={{ fontWeight: 600, fontSize: "var(--text-base)" }}>{ev.name}</div>
-                    <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-tertiary)" }}>
+                    <div
+                      style={{
+                        fontSize: "var(--text-xs)",
+                        color: ev.daysUntil < 0 ? "var(--danger)" : "var(--ink-tertiary)",
+                      }}
+                    >
                       {formatHumanDate(ev.date)} · {ev.category} ·{" "}
-                      {ev.daysUntil === 0
-                        ? "Hoy"
-                        : `En ${ev.daysUntil} día${ev.daysUntil === 1 ? "" : "s"}`}
+                      {ev.daysUntil < 0
+                        ? `Vencido hace ${pluralize(Math.abs(ev.daysUntil), "día", "días")}`
+                        : ev.daysUntil === 0
+                          ? "Hoy"
+                          : `En ${pluralize(ev.daysUntil, "día", "días")}`}
                     </div>
                   </div>
                   <strong className="tabular" style={{ fontSize: "var(--text-base)" }}>
@@ -863,18 +963,32 @@ export function FinanceView({ activeSubTab, onChangeSubTab }: FinanceViewProps) 
 
           <div className="me-form-row me-form-row-2">
             <label className="me-field">
-              <span className="me-label">Cantidad ({defaultCurrency})</span>
+              <span className="me-label">Cantidad ({txCurrency})</span>
               <input
                 className="me-input tabular"
-                type="number"
-                step="0.01"
-                min="0.01"
+                type="text"
+                inputMode="decimal"
                 required
                 value={txAmount}
                 onChange={(e) => setTxAmount(e.target.value)}
                 placeholder="0,00"
               />
             </label>
+            <label className="me-field">
+              <span className="me-label">Moneda</span>
+              <select
+                className="me-select"
+                value={txCurrency}
+                onChange={(e) => setTxCurrency(e.target.value as CurrencyCode)}
+              >
+                <option value="EUR">EUR (€)</option>
+                <option value="USD">USD ($)</option>
+                <option value="GBP">GBP (£)</option>
+              </select>
+            </label>
+          </div>
+
+          <div className="me-form-row me-form-row-2">
             <label className="me-field">
               <span className="me-label">Fecha</span>
               <input
@@ -885,35 +999,6 @@ export function FinanceView({ activeSubTab, onChangeSubTab }: FinanceViewProps) 
                 onChange={(e) => setTxDate(e.target.value)}
               />
             </label>
-          </div>
-
-          <label className="me-field">
-            <span className="me-label">Descripción</span>
-            <input
-              className="me-input"
-              required
-              value={txDescription}
-              onChange={(e) => setTxDescription(e.target.value)}
-              placeholder={txType === "income" ? "Ej. Factura diseño" : "Ej. Compra semanal"}
-            />
-          </label>
-
-          <div className="me-form-row me-form-row-2">
-            <label className="me-field">
-              <span className="me-label">Categoría</span>
-              <select
-                className="me-select"
-                value={txCategory}
-                onChange={(e) => setTxCategory(e.target.value)}
-              >
-                {availableTxCategories.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
-            </label>
-
             <label className="me-field">
               <span className="me-label">Periodicidad</span>
               <select
@@ -930,10 +1015,36 @@ export function FinanceView({ activeSubTab, onChangeSubTab }: FinanceViewProps) 
             </label>
           </div>
 
+          <label className="me-field">
+            <span className="me-label">Descripción</span>
+            <input
+              className="me-input"
+              required
+              value={txDescription}
+              onChange={(e) => setTxDescription(e.target.value)}
+              placeholder={txType === "income" ? "Ej. Factura diseño" : "Ej. Compra semanal"}
+            />
+          </label>
+
+          <label className="me-field">
+            <span className="me-label">Categoría</span>
+            <select
+              className="me-select"
+              value={txCategory}
+              onChange={(e) => setTxCategory(e.target.value)}
+            >
+              {availableTxCategories.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </label>
+
           <div style={{ display: "flex", gap: 8 }}>
             <input
               className="me-input"
-              style={{ minHeight: 38, fontSize: "var(--text-sm)" }}
+              style={{ minHeight: 40 }}
               value={newCustomCategory}
               onChange={(e) => setNewCustomCategory(e.target.value)}
               placeholder="O crear categoría personalizada…"
@@ -1003,9 +1114,8 @@ export function FinanceView({ activeSubTab, onChangeSubTab }: FinanceViewProps) 
               <span className="me-label">Precio</span>
               <input
                 className="me-input tabular"
-                type="number"
-                step="0.01"
-                min="0.01"
+                type="text"
+                inputMode="decimal"
                 required
                 value={subPrice}
                 onChange={(e) => setSubPrice(e.target.value)}
@@ -1058,10 +1168,12 @@ export function FinanceView({ activeSubTab, onChangeSubTab }: FinanceViewProps) 
           {subFrequency === "personalizada" && (
             <div className="me-form-row me-form-row-2">
               <label className="me-field">
-                <span className="me-label">Cada (número)</span>
+                <span className="me-label">Cada (número entero)</span>
                 <input
                   type="number"
                   min="1"
+                  step="1"
+                  inputMode="numeric"
                   className="me-input tabular"
                   value={subCustomValue}
                   onChange={(e) => setSubCustomValue(e.target.value)}

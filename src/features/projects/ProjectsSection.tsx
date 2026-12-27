@@ -9,13 +9,13 @@ import {
   FolderKanban,
   Lightbulb,
   Plus,
-  Save,
   Target,
   Trash2,
 } from "lucide-react";
 import { useMeData } from "../../context/MeDataContext";
+import { useToast } from "../../context/ToastContext";
 import { computeProjectProgress } from "../../lib/progress";
-import { formatHumanDate, getTodayIso } from "../../lib/format";
+import { formatHumanDate, getTodayIso, isSafeHttpsUrl } from "../../lib/format";
 import {
   ACTIVITY_TYPE_LABELS,
   COVER_STYLES,
@@ -24,6 +24,7 @@ import {
 import { GlassModal } from "../../components/ui/GlassModal";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 import { EmptyState } from "../../components/ui/EmptyState";
+import { ProgressRing } from "../../components/ui/Charts";
 import type { CoverStyle, Project, ProjectStatus } from "../../types/domain";
 
 interface ProjectsSectionProps {
@@ -55,6 +56,7 @@ export function ProjectsSection({
     toggleTaskComplete,
     deleteTask,
   } = useMeData();
+  const { showToast } = useToast();
 
   const [statusFilter, setStatusFilter] = useState<ProjectStatus | "todos">("todos");
   const [modalOpen, setModalOpen] = useState(false);
@@ -117,23 +119,37 @@ export function ProjectsSection({
     e.preventDefault();
     if (!name.trim()) return;
 
+    if (startDate && targetDate && targetDate < startDate) {
+      showToast("La fecha objetivo no puede ser anterior a la fecha de inicio.", "error");
+      return;
+    }
+
+    const trimmedUrl = coverImageUrl.trim();
+    if (trimmedUrl && !isSafeHttpsUrl(trimmedUrl)) {
+      showToast("La imagen de portada debe ser una URL HTTPS válida.", "error");
+      return;
+    }
+
     const payload = {
       name: name.trim(),
       description: description.trim(),
       cover_style: coverStyle,
-      cover_image_url: coverImageUrl.trim() || null,
+      cover_image_url: trimmedUrl || null,
       status,
       start_date: startDate || null,
       target_date: targetDate || null,
     };
 
     if (editing) {
-      await updateProject(editing.id, payload);
+      const ok = await updateProject(editing.id, payload);
+      if (ok) setModalOpen(false);
     } else {
       const created = await createProject(payload);
-      if (created) onSelectProject(created.id);
+      if (created) {
+        onSelectProject(created.id);
+        setModalOpen(false);
+      }
     }
-    setModalOpen(false);
   }
 
   // ---------------- PROJECT DETAIL VIEW ----------------
@@ -153,6 +169,11 @@ export function ProjectsSection({
     const projectActivity = activities
       .filter((a) => a.project_id === selectedProject.id)
       .slice(0, 10);
+    const notesDirty = notesDraft !== (selectedProject.notes ?? "");
+    const safeCoverUrl =
+      selectedProject.cover_image_url && isSafeHttpsUrl(selectedProject.cover_image_url)
+        ? selectedProject.cover_image_url
+        : null;
 
     return (
       <div className="me-view-enter" style={{ display: "flex", flexDirection: "column", gap: 18 }}>
@@ -176,6 +197,7 @@ export function ProjectsSection({
               type="button"
               className="me-btn me-btn-danger me-btn-sm"
               onClick={() => setDeleteTarget(selectedProject)}
+              aria-label="Eliminar proyecto"
             >
               <Trash2 size={14} />
             </button>
@@ -186,64 +208,93 @@ export function ProjectsSection({
         <section
           className={`glass-surface me-cover-${selectedProject.cover_style}`}
           style={{
+            position: "relative",
             overflow: "hidden",
-            padding: 24,
+            padding: 22,
             color: "#F8FAFC",
-            backgroundImage: selectedProject.cover_image_url
-              ? `linear-gradient(180deg, rgba(8,10,15,0.35), rgba(8,10,15,0.82)), url(${selectedProject.cover_image_url})`
-              : undefined,
-            backgroundSize: "cover",
-            backgroundPosition: "center",
           }}
         >
-          <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 10, marginBottom: 14 }}>
-            <span
-              className="me-badge"
-              style={{
-                background: "rgba(255,255,255,0.16)",
-                color: "#FFFFFF",
-                backdropFilter: "blur(12px)",
-              }}
-            >
-              {PROJECT_STATUS_LABELS[selectedProject.status]}
-            </span>
-            <span style={{ fontSize: "var(--text-xs)", opacity: 0.82 }} className="tabular">
-              Inicio: {formatHumanDate(selectedProject.start_date)}
-              {selectedProject.target_date ? ` · Objetivo: ${formatHumanDate(selectedProject.target_date)}` : ""}
-            </span>
-          </div>
-          <h1 style={{ margin: "0 0 8px", fontSize: "1.75rem", letterSpacing: "-0.03em" }}>
-            {selectedProject.name}
-          </h1>
-          {selectedProject.description && (
-            <p style={{ margin: "0 0 18px", opacity: 0.88, maxWidth: 680, lineHeight: 1.5 }}>
-              {selectedProject.description}
-            </p>
-          )}
-          <div style={{ display: "flex", flexDirection: "column", gap: 6, maxWidth: 420 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", fontSize: "var(--text-xs)" }}>
-              <span>
-                Progreso real ({progress.completedUnits}/{progress.totalUnits} elementos)
-              </span>
-              <strong className="tabular">{progress.percent}%</strong>
-            </div>
-            <div
-              style={{
-                height: 8,
-                borderRadius: 999,
-                background: "rgba(255,255,255,0.22)",
-                overflow: "hidden",
-              }}
-            >
-              <div
+          {safeCoverUrl && (
+            <>
+              <img
+                src={safeCoverUrl}
+                alt=""
+                aria-hidden="true"
+                referrerPolicy="no-referrer"
                 style={{
-                  width: `${progress.percent}%`,
+                  position: "absolute",
+                  inset: 0,
+                  width: "100%",
                   height: "100%",
-                  borderRadius: 999,
-                  background: "#FFFFFF",
-                  transition: "width 400ms var(--ease-spring)",
+                  objectFit: "cover",
+                  pointerEvents: "none",
                 }}
               />
+              <div
+                aria-hidden="true"
+                style={{
+                  position: "absolute",
+                  inset: 0,
+                  background: "linear-gradient(180deg, rgba(8,10,15,0.38), rgba(8,10,15,0.82))",
+                  pointerEvents: "none",
+                }}
+              />
+            </>
+          )}
+          <div style={{ position: "relative", zIndex: 1, display: "flex", flexDirection: "column", gap: 12 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+              {STATUSES.map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => updateProject(selectedProject.id, { status: st })}
+                  className="me-badge"
+                  style={{
+                    background:
+                      selectedProject.status === st
+                        ? "rgba(255,255,255,0.28)"
+                        : "rgba(255,255,255,0.1)",
+                    color: "#FFFFFF",
+                    border:
+                      selectedProject.status === st
+                        ? "1px solid rgba(255,255,255,0.55)"
+                        : "1px solid transparent",
+                    backdropFilter: "blur(12px)",
+                    cursor: "pointer",
+                    flexShrink: 0,
+                  }}
+                >
+                  {PROJECT_STATUS_LABELS[st]}
+                </button>
+              ))}
+            </div>
+
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 16 }}>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <h1 style={{ margin: "0 0 6px", fontSize: "clamp(1.35rem, 3.5vw, 1.75rem)", letterSpacing: "-0.03em" }}>
+                  {selectedProject.name}
+                </h1>
+                {selectedProject.description && (
+                  <p style={{ margin: "0 0 10px", opacity: 0.88, maxWidth: 640, lineHeight: 1.5, fontSize: "var(--text-sm)" }}>
+                    {selectedProject.description}
+                  </p>
+                )}
+                <div style={{ fontSize: "var(--text-xs)", opacity: 0.84 }} className="tabular">
+                  Inicio: {formatHumanDate(selectedProject.start_date)}
+                  {selectedProject.target_date ? ` · Objetivo: ${formatHumanDate(selectedProject.target_date)}` : ""}
+                  {" · "}
+                  {progress.completedUnits}/{progress.totalUnits} completados
+                </div>
+              </div>
+              <div style={{ flexShrink: 0 }}>
+                <ProgressRing
+                  percent={progress.percent}
+                  size={64}
+                  strokeWidth={5.5}
+                  tone="light"
+                  label={`Progreso del proyecto: ${progress.percent}%`}
+                />
+              </div>
             </div>
           </div>
         </section>
@@ -276,7 +327,7 @@ export function ProjectsSection({
                 onChange={(e) => setNewMilestoneTitle(e.target.value)}
                 placeholder="Añadir hito clave…"
               />
-              <button type="submit" className="me-btn me-btn-primary">
+              <button type="submit" className="me-btn me-btn-primary" aria-label="Añadir hito">
                 <Plus size={15} />
               </button>
             </form>
@@ -351,7 +402,7 @@ export function ProjectsSection({
                 onChange={(e) => setNewTaskTitle(e.target.value)}
                 placeholder="Añadir tarea al proyecto…"
               />
-              <button type="submit" className="me-btn me-btn-primary">
+              <button type="submit" className="me-btn me-btn-primary" aria-label="Añadir tarea">
                 <Plus size={15} />
               </button>
             </form>
@@ -411,15 +462,16 @@ export function ProjectsSection({
               <h2 className="me-card-title">Notas del proyecto</h2>
               <button
                 type="button"
-                className="me-btn me-btn-glass me-btn-sm"
+                className={`me-btn me-btn-sm ${notesDirty ? "me-btn-primary" : "me-btn-glass"}`}
+                disabled={!notesDirty}
                 onClick={() => updateProject(selectedProject.id, { notes: notesDraft })}
               >
-                <Save size={13} /> Guardar notas
+                <Check size={13} /> {notesDirty ? "Guardar notas" : "Guardado"}
               </button>
             </div>
             <textarea
               className="me-textarea"
-              style={{ minHeight: 150 }}
+              style={{ minHeight: 160, flex: 1 }}
               value={notesDraft}
               onChange={(e) => setNotesDraft(e.target.value)}
               placeholder="Decisiones, arquitectura, referencias, próximos pasos…"
@@ -589,6 +641,10 @@ export function ProjectsSection({
         <div className="me-grid-3">
           {filteredProjects.map((project) => {
             const progress = computeProjectProgress(project, tasks, milestones);
+            const cardCoverUrl =
+              project.cover_image_url && isSafeHttpsUrl(project.cover_image_url)
+                ? project.cover_image_url
+                : null;
             return (
               <article
                 key={project.id}
@@ -599,26 +655,53 @@ export function ProjectsSection({
                 <div
                   className={`me-cover-${project.cover_style}`}
                   style={{
+                    position: "relative",
                     height: 96,
                     padding: 16,
                     display: "flex",
                     alignItems: "flex-start",
                     justifyContent: "space-between",
                     color: "#F8FAFC",
-                    backgroundImage: project.cover_image_url
-                      ? `linear-gradient(180deg, rgba(8,10,15,0.2), rgba(8,10,15,0.65)), url(${project.cover_image_url})`
-                      : undefined,
-                    backgroundSize: "cover",
-                    backgroundPosition: "center",
+                    overflow: "hidden",
                   }}
                 >
+                  {cardCoverUrl && (
+                    <>
+                      <img
+                        src={cardCoverUrl}
+                        alt=""
+                        aria-hidden="true"
+                        referrerPolicy="no-referrer"
+                        style={{
+                          position: "absolute",
+                          inset: 0,
+                          width: "100%",
+                          height: "100%",
+                          objectFit: "cover",
+                          pointerEvents: "none",
+                        }}
+                      />
+                      <div
+                        aria-hidden="true"
+                        style={{
+                          position: "absolute",
+                          inset: 0,
+                          background: "linear-gradient(180deg, rgba(8,10,15,0.22), rgba(8,10,15,0.68))",
+                          pointerEvents: "none",
+                        }}
+                      />
+                    </>
+                  )}
                   <span
                     className="me-badge"
-                    style={{ background: "rgba(255,255,255,0.18)", color: "#FFF" }}
+                    style={{ position: "relative", zIndex: 1, background: "rgba(255,255,255,0.18)", color: "#FFF" }}
                   >
                     {PROJECT_STATUS_LABELS[project.status]}
                   </span>
-                  <span className="me-badge tabular" style={{ background: "rgba(0,0,0,0.3)", color: "#FFF" }}>
+                  <span
+                    className="me-badge tabular"
+                    style={{ position: "relative", zIndex: 1, background: "rgba(0,0,0,0.3)", color: "#FFF" }}
+                  >
                     {progress.hasTrackedWork ? `${progress.percent}%` : "Nuevo"}
                   </span>
                 </div>
@@ -821,6 +904,7 @@ function ProjectFormFields({
           <input
             type="date"
             className="me-input"
+            min={startDate || undefined}
             value={targetDate}
             onChange={(e) => setTargetDate(e.target.value)}
           />
@@ -828,7 +912,7 @@ function ProjectFormFields({
       </div>
 
       <label className="me-field">
-        <span className="me-label">URL de imagen de portada (opcional)</span>
+        <span className="me-label">URL de imagen de portada HTTPS (opcional)</span>
         <input
           type="url"
           className="me-input"

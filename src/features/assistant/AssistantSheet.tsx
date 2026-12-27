@@ -2,12 +2,14 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   CheckCircle2,
   Loader2,
+  Plus,
   Send,
   ShieldAlert,
-  Sparkles,
   XCircle,
 } from "lucide-react";
 import { supabase } from "../../lib/supabase";
+import { extractEdgeError } from "../../lib/edgeErrors";
+import { getTodayIso } from "../../lib/format";
 import { useMeData } from "../../context/MeDataContext";
 import { useToast } from "../../context/ToastContext";
 import { GlassModal } from "../../components/ui/GlassModal";
@@ -27,6 +29,43 @@ const SUGGESTED_PROMPTS = [
   "¿Cómo he progresado en mis objetivos?",
 ];
 
+const ACTION_TYPE_LABELS: Record<PendingAIAction["type"], string> = {
+  create_idea: "Crear idea",
+  create_project: "Crear proyecto",
+  create_task: "Crear tarea",
+  complete_task: "Completar tarea",
+  create_transaction: "Registrar movimiento",
+  create_subscription: "Crear suscripción",
+  create_activity: "Registrar actividad",
+};
+
+function getActionDetails(action: PendingAIAction): Array<{ label: string; value: string }> {
+  const p = action.payload ?? {};
+  const details: Array<{ label: string; value: string }> = [
+    { label: "Operación", value: ACTION_TYPE_LABELS[action.type] ?? action.type },
+  ];
+  if (p.title) details.push({ label: "Título", value: String(p.title) });
+  if (p.name) details.push({ label: "Nombre", value: String(p.name) });
+  if (p.description) details.push({ label: "Detalle", value: String(p.description) });
+  if (p.amount !== undefined) {
+    const kind = p.type === "income" ? "Ingreso" : "Gasto";
+    details.push({ label: kind, value: String(p.amount) });
+  }
+  if (p.price !== undefined) {
+    details.push({
+      label: "Precio",
+      value: `${String(p.price)}${p.billing_frequency ? ` · ${String(p.billing_frequency)}` : ""}`,
+    });
+  }
+  if (p.category) details.push({ label: "Categoría", value: String(p.category) });
+  if (p.due_date) details.push({ label: "Fecha límite", value: String(p.due_date) });
+  if (p.target_date) details.push({ label: "Fecha objetivo", value: String(p.target_date) });
+  if (p.transaction_date) details.push({ label: "Fecha", value: String(p.transaction_date) });
+  if (p.next_renewal_date) details.push({ label: "Renovación", value: String(p.next_renewal_date) });
+  if (p.task_id) details.push({ label: "ID de tarea", value: String(p.task_id).slice(0, 8) + "…" });
+  return details;
+}
+
 export function AssistantSheet({ open, onClose }: AssistantSheetProps) {
   const { isCloudConfigured, isLocalPreview, isOnline, refreshAll } = useMeData();
   const { showToast } = useToast();
@@ -35,30 +74,36 @@ export function AssistantSheet({ open, onClose }: AssistantSheetProps) {
   const [messages, setMessages] = useState<AIMessage[]>([]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [loadingHistory, setLoadingHistory] = useState(false);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [statusNote, setStatusNote] = useState<string | null>(null);
 
   const listEndRef = useRef<HTMLDivElement | null>(null);
+  const hasLoadedHistoryRef = useRef(false);
 
   useEffect(() => {
     listEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, sending]);
 
-  // Check Edge Function health when opened in cloud mode
+  // Check Edge Function health & load latest persisted conversation ONCE when opened
   useEffect(() => {
     if (!open || !supabase || isLocalPreview || !isCloudConfigured) return;
     let mounted = true;
+
     supabase.functions
       .invoke("me-assistant", { body: { mode: "health" } })
-      .then(({ data, error }) => {
+      .then(async ({ data, error }) => {
         if (!mounted) return;
         if (error) {
-          setStatusNote(
-            "La Edge Function me-assistant aún no está desplegada o accesible en Supabase.",
+          const parsed = await extractEdgeError(
+            error,
+            data,
+            "La Edge Function me-assistant requiere autorización activa o está reiniciándose.",
           );
-        } else if (data && data.mistral_configured === false) {
+          if (mounted) setStatusNote(parsed.message);
+        } else if (data?.mistral_configured === false) {
           setStatusNote(
-            "Falta configurar el secreto MISTRAL_API_KEY en Supabase Edge Functions para activar respuestas de Mistral.",
+            "Falta configurar el secreto MISTRAL_API_KEY en Supabase → Edge Functions → Secrets.",
           );
         } else {
           setStatusNote(null);
@@ -69,6 +114,24 @@ export function AssistantSheet({ open, onClose }: AssistantSheetProps) {
           setStatusNote("No se pudo verificar el estado del asistente en el servidor.");
         }
       });
+
+    if (!hasLoadedHistoryRef.current) {
+      hasLoadedHistoryRef.current = true;
+      setLoadingHistory(true);
+      supabase.functions
+        .invoke("me-assistant", { body: { mode: "history" } })
+        .then(({ data }) => {
+          if (!mounted || !data) return;
+          if (data.conversation_id) setConversationId(data.conversation_id);
+          if (Array.isArray(data.messages) && data.messages.length > 0) {
+            setMessages(data.messages as AIMessage[]);
+          }
+        })
+        .finally(() => {
+          if (mounted) setLoadingHistory(false);
+        });
+    }
+
     return () => {
       mounted = false;
     };
@@ -96,7 +159,7 @@ export function AssistantSheet({ open, onClose }: AssistantSheetProps) {
           id: `a-${Date.now() + 1}`,
           role: "assistant",
           content:
-            "El asistente de Mistral funciona exclusivamente a través de la Edge Function segura en Supabase para nunca exponer tu clave API en el navegador. Conecta tu proyecto Supabase y añade el secreto MISTRAL_API_KEY para utilizarlo con tus datos reales.",
+            "El asistente de Mistral funciona exclusivamente a través de la Edge Function segura en Supabase (con verificación de propietario y límite de tasa) para nunca exponer tu clave API en el navegador.",
           created_at: new Date().toISOString(),
         },
       ]);
@@ -120,20 +183,22 @@ export function AssistantSheet({ open, onClose }: AssistantSheetProps) {
           mode: "chat",
           conversation_id: conversationId ?? undefined,
           message: trimmed,
+          today_iso: getTodayIso(),
         },
       });
 
       if (error || data?.error) {
-        const msg =
-          data?.error ||
-          error?.message ||
-          "No se pudo conectar con el asistente en este momento.";
+        const parsed = await extractEdgeError(
+          error,
+          data,
+          "No se pudo conectar con el asistente en este momento.",
+        );
         setMessages((prev) => [
           ...prev,
           {
             id: `err-${Date.now()}`,
             role: "assistant",
-            content: msg,
+            content: parsed.message,
             created_at: new Date().toISOString(),
           },
         ]);
@@ -158,19 +223,25 @@ export function AssistantSheet({ open, onClose }: AssistantSheetProps) {
     }
   }
 
-  async function handleConfirmAction(messageId: string, action: PendingAIAction) {
+  async function handleConfirmAction(messageId: string) {
     if (!supabase || confirmingId) return;
     setConfirmingId(messageId);
     try {
+      // Never send action payload from client: server executes ONLY the DB-stored pending_action
       const { data, error } = await supabase.functions.invoke("me-assistant", {
         body: {
           mode: "confirm_action",
           message_id: messageId,
-          action,
+          today_iso: getTodayIso(),
         },
       });
       if (error || data?.error) {
-        showToast(data?.error || "No se pudo ejecutar la acción.", "error");
+        const parsed = await extractEdgeError(
+          error,
+          data,
+          "No se pudo ejecutar la acción.",
+        );
+        showToast(parsed.message, "error");
         setMessages((prev) =>
           prev.map((m) => (m.id === messageId ? { ...m, action_status: "failed" } : m)),
         );
@@ -187,11 +258,25 @@ export function AssistantSheet({ open, onClose }: AssistantSheetProps) {
     }
   }
 
-  function handleCancelAction(messageId: string) {
+  async function handleCancelAction(messageId: string) {
     setMessages((prev) =>
       prev.map((m) => (m.id === messageId ? { ...m, action_status: "cancelled" } : m)),
     );
+    if (supabase && isCloudConfigured && !isLocalPreview) {
+      await supabase.functions.invoke("me-assistant", {
+        body: {
+          mode: "cancel_action",
+          message_id: messageId,
+        },
+      });
+    }
     showToast("Acción cancelada. No se modificó ningún dato.", "info");
+  }
+
+  function startNewConversation() {
+    hasLoadedHistoryRef.current = true;
+    setConversationId(null);
+    setMessages([]);
   }
 
   function handleSubmit(e: FormEvent) {
@@ -205,13 +290,25 @@ export function AssistantSheet({ open, onClose }: AssistantSheetProps) {
       title="Asistente ME"
       subtitle={
         isCloudConfigured && !isLocalPreview
-          ? "Impulsado por Mistral · Conectado a tus datos reales en Supabase"
-          : "Impulsado por Mistral · Modo local (requiere conexión a Supabase)"
+          ? "Mistral · Acceso privado protegido"
+          : "Mistral · Modo local (requiere conexión a Supabase)"
       }
       onClose={onClose}
       wide
     >
       <div style={{ display: "flex", flexDirection: "column", gap: 14, minHeight: 360 }}>
+        {messages.length > 0 && (
+          <div style={{ display: "flex", justifyContent: "flex-end" }}>
+            <button
+              type="button"
+              className="me-btn me-btn-glass me-btn-sm"
+              onClick={startNewConversation}
+            >
+              <Plus size={13} /> Nueva conversación
+            </button>
+          </div>
+        )}
+
         {statusNote && (
           <div
             className="glass-subtle"
@@ -229,7 +326,6 @@ export function AssistantSheet({ open, onClose }: AssistantSheetProps) {
           </div>
         )}
 
-        {/* Messages Area */}
         <div
           style={{
             flex: 1,
@@ -241,11 +337,15 @@ export function AssistantSheet({ open, onClose }: AssistantSheetProps) {
             paddingRight: 4,
           }}
         >
-          {messages.length === 0 ? (
-            <div style={{ display: "flex", flexDirection: "column", gap: 14, padding: "8px 0" }}>
+          {loadingHistory ? (
+            <div style={{ padding: 12, fontSize: "var(--text-xs)", color: "var(--ink-tertiary)" }}>
+              Cargando conversación reciente…
+            </div>
+          ) : messages.length === 0 ? (
+            <div style={{ display: "flex", flexDirection: "column", gap: 14, padding: "4px 0" }}>
               <p style={{ margin: 0, fontSize: "var(--text-sm)", color: "var(--ink-secondary)" }}>
                 Pregunta sobre tus proyectos, tareas, suscripciones, gastos reales, objetivos o actividad.
-                Cualquier cambio en tus datos requerirá tu confirmación explícita.
+                Cualquier creación o modificación requerirá tu confirmación explícita.
               </p>
               <div className="me-chips">
                 {SUGGESTED_PROMPTS.map((q) => (
@@ -255,7 +355,6 @@ export function AssistantSheet({ open, onClose }: AssistantSheetProps) {
                     className="me-chip"
                     onClick={() => sendPrompt(q)}
                   >
-                    <Sparkles size={11} style={{ marginRight: 5, verticalAlign: "-1px" }} />
                     {q}
                   </button>
                 ))}
@@ -305,13 +404,34 @@ export function AssistantSheet({ open, onClose }: AssistantSheetProps) {
                     <div style={{ fontSize: "var(--text-sm)", fontWeight: 500 }}>
                       {msg.pending_action.summary}
                     </div>
+                    <div
+                      className="glass-subtle"
+                      style={{
+                        padding: "8px 10px",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 4,
+                        fontSize: "var(--text-xs)",
+                      }}
+                    >
+                      {getActionDetails(msg.pending_action).map((d) => (
+                        <div key={d.label} style={{ display: "flex", gap: 6 }}>
+                          <span style={{ color: "var(--ink-tertiary)", fontWeight: 500 }}>
+                            {d.label}:
+                          </span>
+                          <span style={{ color: "var(--ink-primary)", wordBreak: "break-word" }}>
+                            {d.value}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
                     {msg.action_status === "pending" ? (
-                      <div style={{ display: "flex", gap: 8 }}>
+                      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                         <button
                           type="button"
                           className="me-btn me-btn-primary me-btn-sm"
                           disabled={confirmingId === msg.id}
-                          onClick={() => handleConfirmAction(msg.id, msg.pending_action!)}
+                          onClick={() => handleConfirmAction(msg.id)}
                         >
                           <CheckCircle2 size={14} />
                           {confirmingId === msg.id ? "Ejecutando…" : "Confirmar acción"}
@@ -368,7 +488,6 @@ export function AssistantSheet({ open, onClose }: AssistantSheetProps) {
           <div ref={listEndRef} />
         </div>
 
-        {/* Input Composer */}
         <form onSubmit={handleSubmit} style={{ display: "flex", gap: 8, alignItems: "center" }}>
           <input
             className="me-input"

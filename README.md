@@ -28,11 +28,14 @@ Aplicación web progresiva (PWA) personal diseñada con estética **Liquid Glass
 2. Define únicamente variables públicas en el frontend:
    - `VITE_SUPABASE_URL`
    - `VITE_SUPABASE_PUBLISHABLE_KEY`
-3. Aplica la migración SQL de `supabase/migrations/20261227000001_initial_me_schema.sql` en tu proyecto Supabase independiente de ME.
-4. Despliega la Edge Function `supabase/functions/me-assistant` y añade el secreto privado directamente en Supabase:
+3. Aplica en orden las migraciones SQL de `supabase/migrations/` (`000001` a `000004`) en tu proyecto Supabase independiente de ME. Estas activan Row Level Security en todas las tablas y en el esquema `private`, bloqueo ante fuerza bruta, protección contra escalada de privilegios y limitación de tasa en Mistral.
+4. Inserta el hash bcrypt de tu clave privada de propietario únicamente en la tabla privada `private.app_access_gate` desde el panel privado de Supabase (nunca en código ni en GitHub).
+5. Despliega las Edge Functions `supabase/functions/me-gate` y `supabase/functions/me-assistant` (`verify_jwt = false` en `supabase/config.toml`; ambas validan el JWT y el estado de autorización internamente) y añade el secreto privado directamente en Supabase:
    - `MISTRAL_API_KEY` (nunca en GitHub ni en el frontend).
    - Opcional: `MISTRAL_MODEL` (por defecto `mistral-small-2603`).
-5. En GitHub → Settings → Secrets and variables → Actions → **Variables**, configura `VITE_SUPABASE_URL` y `VITE_SUPABASE_PUBLISHABLE_KEY`, y activa GitHub Pages con origen **GitHub Actions**.
+   - Opcional: `ME_ALLOWED_ORIGINS` (lista separada por comas de orígenes permitidos).
+6. En Supabase → Authentication → URL Configuration, establece `Site URL` a tu URL de producción y, tras crear tu cuenta de propietario, desactiva el registro público (`Disable Signup`).
+7. En GitHub → Settings → Secrets and variables → Actions → **Variables**, configura `VITE_SUPABASE_URL` y `VITE_SUPABASE_PUBLISHABLE_KEY`, y activa GitHub Pages con origen **GitHub Actions**.
 
 ## Scripts
 

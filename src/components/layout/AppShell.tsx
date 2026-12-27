@@ -6,6 +6,7 @@ import {
   Lightbulb,
   Moon,
   RefreshCw,
+  Search,
   Settings,
   Sparkles,
   Sun,
@@ -22,6 +23,7 @@ interface AppShellProps {
   onSelectSection: (section: NavSection) => void;
   onOpenAssistant: () => void;
   onOpenSettings: () => void;
+  onOpenSearch: () => void;
   updateAvailable: boolean;
   onApplyUpdate: () => void;
   children: ReactNode;
@@ -44,15 +46,18 @@ export function AppShell({
   onSelectSection,
   onOpenAssistant,
   onOpenSettings,
+  onOpenSearch,
   updateAvailable,
   onApplyUpdate,
   children,
 }: AppShellProps) {
   const { resolvedTheme, setPreference } = useTheme();
-  const { isOnline, isLocalPreview } = useMeData();
+  const { isOnline, isLocalPreview, updateProfile } = useMeData();
 
   const toggleQuickTheme = () => {
-    setPreference(resolvedTheme === "dark" ? "light" : "dark");
+    const next = resolvedTheme === "dark" ? "light" : "dark";
+    setPreference(next);
+    void updateProfile({ theme_preference: next }, { silent: true });
     triggerHaptic("light");
   };
 
@@ -81,13 +86,21 @@ export function AppShell({
                 onSelectSection(id);
               }}
             >
-              <Icon size={20} strokeWidth={activeSection === id ? 2.1 : 1.7} />
+              <Icon size={20} strokeWidth={activeSection === id ? 2.1 : 1.65} />
               <span>{label}</span>
             </button>
           ))}
         </nav>
 
         <div className="me-sidebar-footer">
+          <button
+            type="button"
+            className="me-sidebar-item"
+            onClick={onOpenSearch}
+          >
+            <Search size={18} />
+            <span>Buscar</span>
+          </button>
           <button
             type="button"
             className="me-sidebar-item"
@@ -113,16 +126,15 @@ export function AppShell({
         <header className="me-topbar">
           <div className="me-topbar-brand">
             <div className="me-brand-mark">ME</div>
-            <span style={{ fontWeight: 700, letterSpacing: "-0.02em" }}>ME</span>
           </div>
 
           <div style={{ display: "flex", alignItems: "center", gap: 8, marginLeft: "auto" }}>
             {isLocalPreview && (
-              <span className="me-badge me-badge-warning">Modo local</span>
+              <span className="me-badge me-badge-warning">Local</span>
             )}
             {!isOnline && (
               <span className="me-badge me-badge-danger">
-                <WifiOff size={12} /> Sin conexión
+                <WifiOff size={12} /> Offline
               </span>
             )}
             {updateAvailable && (
@@ -131,7 +143,7 @@ export function AppShell({
                 className="me-btn me-btn-primary me-btn-sm"
                 onClick={onApplyUpdate}
               >
-                <RefreshCw size={13} /> Actualizar ME
+                <RefreshCw size={13} /> Actualizar
               </button>
             )}
           </div>
@@ -139,7 +151,16 @@ export function AppShell({
           <div className="me-topbar-actions">
             <button
               type="button"
-              className="me-ai-pill"
+              className="me-icon-btn me-mobile-only-ctrl"
+              onClick={onOpenSearch}
+              aria-label="Buscar en ME"
+              title="Buscar (⌘K)"
+            >
+              <Search size={16} />
+            </button>
+            <button
+              type="button"
+              className="me-ai-pill me-mobile-only-ctrl"
               onClick={() => {
                 triggerHaptic("medium");
                 onOpenAssistant();
@@ -161,7 +182,7 @@ export function AppShell({
             </button>
             <button
               type="button"
-              className="me-icon-btn"
+              className="me-icon-btn me-mobile-only-ctrl"
               onClick={onOpenSettings}
               aria-label="Abrir preferencias"
             >
@@ -173,7 +194,7 @@ export function AppShell({
         <main className="me-main">{children}</main>
       </div>
 
-      {/* Floating iOS Liquid Glass Bottom Dock (Mobile) */}
+      {/* Floating iOS 26 Liquid Glass Bottom Dock (Mobile) */}
       <nav className="me-dock-wrap" aria-label="Navegación inferior">
         <div className="me-dock glass-dock">
           {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
@@ -190,7 +211,7 @@ export function AppShell({
                   onSelectSection(id);
                 }}
               >
-                <Icon size={20} strokeWidth={active ? 2.2 : 1.75} />
+                <Icon size={20} strokeWidth={active ? 2.15 : 1.65} />
                 <span>{label}</span>
               </button>
             );

@@ -9,6 +9,18 @@ export default defineConfig(({ mode }) => {
     base,
     plugins: [
       react(),
+      {
+        name: "me-production-csp",
+        transformIndexHtml(html) {
+          if (mode !== "production") return html;
+          const csp =
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https://*.supabase.co wss://*.supabase.co; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self';";
+          return html.replace(
+            "<head>",
+            `<head>\n    <meta http-equiv="Content-Security-Policy" content="${csp}" />`,
+          );
+        },
+      },
       VitePWA({
         registerType: "prompt",
         includeAssets: [
@@ -16,6 +28,7 @@ export default defineConfig(({ mode }) => {
           "icons/apple-touch-icon.png",
           "icons/icon-192.png",
           "icons/icon-512.png",
+          "theme-init.js",
           "offline.html",
         ],
         manifest: {
@@ -29,8 +42,8 @@ export default defineConfig(({ mode }) => {
           scope: base,
           display: "standalone",
           orientation: "portrait-primary",
-          background_color: "#090B10",
-          theme_color: "#090B10",
+          background_color: "#05070c",
+          theme_color: "#05070c",
           categories: ["productivity", "finance", "lifestyle"],
           icons: [
             {
@@ -43,7 +56,13 @@ export default defineConfig(({ mode }) => {
               src: "icons/icon-512.png",
               sizes: "512x512",
               type: "image/png",
-              purpose: "any maskable",
+              purpose: "any",
+            },
+            {
+              src: "icons/icon-512.png",
+              sizes: "512x512",
+              type: "image/png",
+              purpose: "maskable",
             },
             {
               src: "icons/icon.svg",
@@ -66,6 +85,10 @@ export default defineConfig(({ mode }) => {
             },
             {
               urlPattern: /^https:\/\/.*\.supabase\.co\/auth\/v1\/.*/i,
+              handler: "NetworkOnly",
+            },
+            {
+              urlPattern: /^https:\/\/.*\.supabase\.co\/storage\/v1\/.*/i,
               handler: "NetworkOnly",
             },
           ],

@@ -5,6 +5,7 @@ import {
   CalendarDays,
   ChevronLeft,
   ChevronRight,
+  Edit3,
   ExternalLink,
   Paperclip,
   Plus,
@@ -18,9 +19,10 @@ import {
   formatMonthLabel,
   getMonthKey,
   getTodayIso,
+  pluralize,
 } from "../../lib/format";
 import { ACTIVITY_TYPE_LABELS } from "../../lib/labels";
-import { MonthlyEvolutionChart } from "../../components/ui/Charts";
+import { ActivityHeatmap, MonthlyEvolutionChart } from "../../components/ui/Charts";
 import { GlassModal } from "../../components/ui/GlassModal";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 import { EmptyState } from "../../components/ui/EmptyState";
@@ -51,9 +53,12 @@ export function ActivityView() {
     isCloudConfigured,
     isLocalPreview,
     createActivity,
+    updateActivity,
     deleteActivity,
     getAttachmentUrl,
   } = useMeData();
+
+  const preferredCurrency = profile?.preferred_currency ?? "EUR";
 
   const [subTab, setSubTab] = useState<ActivitySubTab>("timeline");
   const [search, setSearch] = useState("");
@@ -63,8 +68,9 @@ export function ActivityView() {
   const [calMonth, setCalMonth] = useState<string>(() => getMonthKey());
   const [selectedDay, setSelectedDay] = useState<string>(() => getTodayIso());
 
-  // Create modal
+  // Create / Edit modal
   const [modalOpen, setModalOpen] = useState(false);
+  const [editingEntry, setEditingEntry] = useState<ActivityEntry | null>(null);
   const [entryType, setEntryType] = useState<ActivityEntryType>("nota_diaria");
   const [title, setTitle] = useState("");
   const [content, setContent] = useState("");
@@ -165,9 +171,39 @@ export function ActivityView() {
   }, [activities, goals, ideas, projects, tasks]);
 
   const financeEvolution = useMemo(
-    () => computeMonthlyEvolution(transactions, 6),
-    [transactions],
+    () => computeMonthlyEvolution(transactions, 6, getMonthKey(), preferredCurrency),
+    [transactions, preferredCurrency],
   );
+
+  function closeEntryModal() {
+    setModalOpen(false);
+    setEditingEntry(null);
+    setFile(null);
+  }
+
+  function openCreateEntry(dateIso: string = getTodayIso()) {
+    setEditingEntry(null);
+    setEntryType("nota_diaria");
+    setTitle("");
+    setContent("");
+    setEntryDate(dateIso);
+    setProjectId("");
+    setTagsInput("");
+    setFile(null);
+    setModalOpen(true);
+  }
+
+  function openEditEntry(entry: ActivityEntry) {
+    setEditingEntry(entry);
+    setEntryType(entry.entry_type);
+    setTitle(entry.title);
+    setContent(entry.content);
+    setEntryDate(entry.entry_date);
+    setProjectId(entry.project_id ?? "");
+    setTagsInput(entry.tags.join(", "));
+    setFile(null);
+    setModalOpen(true);
+  }
 
   async function handleSaveEntry(e: FormEvent) {
     e.preventDefault();
@@ -178,31 +214,53 @@ export function ActivityView() {
         .split(",")
         .map((t) => t.trim())
         .filter(Boolean);
-      await createActivity(
-        {
-          entry_type: entryType,
-          title: title.trim(),
-          content: content.trim(),
-          entry_date: entryDate,
-          project_id: projectId || null,
-          tags,
-        },
-        file,
-      );
-      setModalOpen(false);
-      setTitle("");
-      setContent("");
-      setTagsInput("");
-      setProjectId("");
-      setFile(null);
+      const ok = editingEntry
+        ? await updateActivity(editingEntry.id, {
+            entry_type: entryType,
+            title: title.trim(),
+            content: content.trim(),
+            entry_date: entryDate,
+            project_id: projectId || null,
+            tags,
+          })
+        : Boolean(
+            await createActivity(
+              {
+                entry_type: entryType,
+                title: title.trim(),
+                content: content.trim(),
+                entry_date: entryDate,
+                project_id: projectId || null,
+                tags,
+              },
+              file,
+            ),
+          );
+      if (ok) {
+        closeEntryModal();
+        setTitle("");
+        setContent("");
+        setTagsInput("");
+        setProjectId("");
+      }
     } finally {
       setSaving(false);
     }
   }
 
+  // Open blank tab synchronously inside user gesture so iOS Safari never blocks the popup
   async function handleOpenAttachment(path: string) {
+    const popup = window.open("", "_blank", "noopener,noreferrer");
     const url = await getAttachmentUrl(path);
-    if (url) window.open(url, "_blank", "noopener,noreferrer");
+    if (!url) {
+      popup?.close();
+      return;
+    }
+    if (popup) {
+      popup.location.href = url;
+    } else {
+      window.location.assign(url);
+    }
   }
 
   const shiftCalMonth = (delta: number) => {
@@ -220,10 +278,7 @@ export function ActivityView() {
         <button
           type="button"
           className="me-btn me-btn-primary me-btn-sm"
-          onClick={() => {
-            setEntryDate(getTodayIso());
-            setModalOpen(true);
-          }}
+          onClick={() => openCreateEntry(getTodayIso())}
         >
           <Plus size={15} /> Nuevo registro
         </button>
@@ -306,7 +361,7 @@ export function ActivityView() {
                 <button
                   type="button"
                   className="me-btn me-btn-primary"
-                  onClick={() => setModalOpen(true)}
+                  onClick={() => openCreateEntry(getTodayIso())}
                 >
                   <Plus size={15} /> Crear primera nota
                 </button>
@@ -339,14 +394,24 @@ export function ActivityView() {
                               </span>
                             ))}
                           </div>
-                          <button
-                            type="button"
-                            className="me-icon-btn"
-                            onClick={() => setDeleteTarget(entry)}
-                            aria-label="Eliminar registro"
-                          >
-                            <Trash2 size={14} style={{ color: "var(--danger)" }} />
-                          </button>
+                          <div style={{ display: "flex", gap: 4 }}>
+                            <button
+                              type="button"
+                              className="me-icon-btn"
+                              onClick={() => openEditEntry(entry)}
+                              aria-label="Editar registro"
+                            >
+                              <Edit3 size={14} />
+                            </button>
+                            <button
+                              type="button"
+                              className="me-icon-btn"
+                              onClick={() => setDeleteTarget(entry)}
+                              aria-label="Eliminar registro"
+                            >
+                              <Trash2 size={14} style={{ color: "var(--danger)" }} />
+                            </button>
+                          </div>
                         </div>
 
                         <h3 style={{ margin: "10px 0 4px", fontSize: "var(--text-md)" }}>
@@ -453,14 +518,18 @@ export function ActivityView() {
                       justifyContent: "center",
                       gap: 3,
                       fontSize: "var(--text-sm)",
-                      fontWeight: isSelected ? 700 : 500,
+                      fontWeight: isSelected ? 700 : cell.count > 0 ? 600 : 400,
                       background: isSelected
                         ? "var(--accent)"
                         : cell.count > 0
                           ? "var(--accent-soft)"
-                          : "var(--glass-bg-subtle)",
+                          : "transparent",
                       color: isSelected ? "#FFFFFF" : "var(--ink-primary)",
-                      border: "1px solid var(--glass-border)",
+                      border: isSelected
+                        ? "1px solid transparent"
+                        : cell.count > 0
+                          ? "1px solid rgba(0, 122, 255, 0.22)"
+                          : "1px solid transparent",
                     }}
                   >
                     <span className="tabular">{cell.day}</span>
@@ -486,10 +555,7 @@ export function ActivityView() {
               <button
                 type="button"
                 className="me-btn me-btn-glass me-btn-sm"
-                onClick={() => {
-                  setEntryDate(selectedDay);
-                  setModalOpen(true);
-                }}
+                onClick={() => openCreateEntry(selectedDay)}
               >
                 <Plus size={14} /> Añadir aquí
               </button>
@@ -501,17 +567,53 @@ export function ActivityView() {
             ) : (
               <div className="me-list">
                 {selectedDayEntries.map((entry) => (
-                  <div key={entry.id} className="me-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 6 }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                  <div
+                    key={entry.id}
+                    className="me-row"
+                    style={{ flexDirection: "column", alignItems: "stretch", gap: 6 }}
+                  >
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
                       <span className="me-badge me-badge-accent">
                         {ACTIVITY_TYPE_LABELS[entry.entry_type]}
                       </span>
+                      <div style={{ display: "flex", gap: 4 }}>
+                        <button
+                          type="button"
+                          className="me-icon-btn"
+                          style={{ width: 30, height: 30 }}
+                          onClick={() => openEditEntry(entry)}
+                          aria-label="Editar registro"
+                        >
+                          <Edit3 size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          className="me-icon-btn"
+                          style={{ width: 30, height: 30 }}
+                          onClick={() => setDeleteTarget(entry)}
+                          aria-label="Eliminar registro"
+                        >
+                          <Trash2 size={13} style={{ color: "var(--danger)" }} />
+                        </button>
+                      </div>
                     </div>
                     <strong style={{ fontSize: "var(--text-base)" }}>{entry.title}</strong>
                     {entry.content && (
                       <p style={{ margin: 0, fontSize: "var(--text-sm)", color: "var(--ink-secondary)" }}>
                         {entry.content}
                       </p>
+                    )}
+                    {entry.attachment_path && (
+                      <button
+                        type="button"
+                        className="me-btn me-btn-glass me-btn-sm"
+                        style={{ alignSelf: "flex-start", marginTop: 4 }}
+                        onClick={() => handleOpenAttachment(entry.attachment_path!)}
+                      >
+                        <Paperclip size={13} />
+                        {entry.attachment_name || "Ver adjunto"}
+                        <ExternalLink size={12} />
+                      </button>
                     )}
                   </div>
                 ))}
@@ -528,7 +630,9 @@ export function ActivityView() {
             <div className="glass-surface me-card-compact">
               <div className="me-kpi-label">Proyectos completados</div>
               <div className="me-kpi-value tabular">{stats.completedProjects}</div>
-              <div className="me-kpi-sub">{stats.activeProjects} proyectos activos</div>
+              <div className="me-kpi-sub">
+                {pluralize(stats.activeProjects, "proyecto activo", "proyectos activos")}
+              </div>
             </div>
             <div className="glass-surface me-card-compact">
               <div className="me-kpi-label">Ideas convertidas</div>
@@ -542,12 +646,16 @@ export function ActivityView() {
             <div className="glass-surface me-card-compact">
               <div className="me-kpi-label">Tareas completadas</div>
               <div className="me-kpi-value tabular">{stats.completedTasks}</div>
-              <div className="me-kpi-sub">{stats.pendingTasks} pendientes actualmente</div>
+              <div className="me-kpi-sub">
+                {pluralize(stats.pendingTasks, "pendiente", "pendientes")} actualmente
+              </div>
             </div>
             <div className="glass-surface me-card-compact">
               <div className="me-kpi-label">Objetivos alcanzados</div>
               <div className="me-kpi-value tabular">{stats.achievedGoals}</div>
-              <div className="me-kpi-sub">{stats.activeGoals} objetivos activos</div>
+              <div className="me-kpi-sub">
+                {pluralize(stats.activeGoals, "objetivo activo", "objetivos activos")}
+              </div>
             </div>
           </div>
 
@@ -561,14 +669,16 @@ export function ActivityView() {
               </div>
               <MonthlyEvolutionChart
                 data={financeEvolution}
-                currency={profile?.preferred_currency ?? "EUR"}
+                currency={preferredCurrency}
               />
             </section>
 
             <section className="glass-surface me-card">
               <div className="me-card-header">
                 <h2 className="me-card-title">Actividad histórica por tipo</h2>
-                <span className="me-badge tabular">{activities.length} registros</span>
+                <span className="me-badge tabular">
+                  {pluralize(activities.length, "registro", "registros")}
+                </span>
               </div>
               {stats.activityByType.length === 0 ? (
                 <p style={{ margin: 0, fontSize: "var(--text-sm)", color: "var(--ink-secondary)" }}>
@@ -596,17 +706,24 @@ export function ActivityView() {
               )}
             </section>
           </div>
+          <section className="glass-surface me-card">
+            <div className="me-card-header">
+              <h2 className="me-card-title">Constancia de actividad real</h2>
+              <span className="me-card-meta">Días con registros guardados</span>
+            </div>
+            <ActivityHeatmap activities={activities} weeks={12} />
+          </section>
         </div>
       )}
 
-      {/* ---------------- NEW ACTIVITY MODAL ---------------- */}
+      {/* ---------------- NEW / EDIT ACTIVITY MODAL ---------------- */}
       <GlassModal
         open={modalOpen}
-        title="Nuevo registro de actividad"
-        onClose={() => setModalOpen(false)}
+        title={editingEntry ? "Editar registro de actividad" : "Nuevo registro de actividad"}
+        onClose={closeEntryModal}
         footer={
           <>
-            <button type="button" className="me-btn me-btn-glass" onClick={() => setModalOpen(false)}>
+            <button type="button" className="me-btn me-btn-glass" onClick={closeEntryModal}>
               Cancelar
             </button>
             <button type="submit" form="activity-form" className="me-btn me-btn-primary" disabled={saving}>
@@ -691,7 +808,7 @@ export function ActivityView() {
             </label>
           </div>
 
-          {isCloudConfigured && !isLocalPreview && (
+          {!editingEntry && isCloudConfigured && !isLocalPreview && (
             <label className="me-field">
               <span className="me-label">Foto o documento adjunto (máx. 5 MB)</span>
               <input

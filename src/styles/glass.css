@@ -179,10 +179,33 @@ a {
     transform var(--dur-fast) var(--ease-spring);
 }
 
-@media (max-width: 430px) {
+.me-tab-short {
+  display: none;
+}
+
+@media (max-width: 440px) {
   .glass-segmented-btn {
-    padding: 7px 11px;
-    font-size: 0.8rem;
+    padding: 7px 10px;
+    font-size: 0.78rem;
+  }
+
+  .me-finance-tabs {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .me-finance-tabs .glass-segmented-btn {
+    padding: 7px 6px;
+    text-align: center;
+  }
+
+  .me-tab-full {
+    display: none;
+  }
+
+  .me-tab-short {
+    display: inline;
   }
 }
 
@@ -242,6 +265,30 @@ a {
   to {
     transform: rotate(360deg);
   }
+}
+
+/* Subtle macOS/iOS translucent scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--divider) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--divider);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--ink-tertiary);
 }
 
 :focus-visible {

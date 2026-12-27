@@ -11,6 +11,7 @@ const FORBIDDEN_PATTERNS = [
   { name: "Supabase service_role key", regex: /sb_secret_[A-Za-z0-9_-]{16,}/ },
   { name: "Hardcoded JWT token", regex: /eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}/ },
   { name: "Hardcoded Mistral API key", regex: /MISTRAL_API_KEY\s*[:=]\s*["'][A-Za-z0-9_-]{20,}["']/ },
+  { name: "Bcrypt password/access hash", regex: /\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}/ },
   { name: "Private key block", regex: /-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----/ },
   { name: "Personal email address", regex: /[a-zA-Z0-9._%+-]+@(gmail|icloud|outlook|hotmail|yahoo|proton)\.[a-z]{2,}/i },
 ];

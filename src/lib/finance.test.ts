@@ -1,13 +1,23 @@
 import { describe, expect, it } from "vitest";
 import {
+  advanceSubscriptionRenewalDate,
   computeMonthlyEvolution,
   computeMonthlyFinance,
   computeSubscriptionSummary,
+  computeSubscriptionTotalsByCurrency,
   getSubscriptionAnnualCost,
   getSubscriptionMonthlyCost,
   getUpcomingPaymentSchedule,
 } from "./finance";
-import { addRecurrenceDate, formatCurrency, formatShortDate } from "./format";
+import {
+  addRecurrenceDate,
+  formatCurrency,
+  formatShortDate,
+  formatShortMonth,
+  isSafeHttpsUrl,
+  parseDecimalInput,
+  pluralize,
+} from "./format";
 import type { Subscription, Transaction } from "../types/domain";
 
 function makeSub(overrides: Partial<Subscription> = {}): Subscription {
@@ -83,69 +93,128 @@ describe("Finance & Subscription Calculations", () => {
     ).toBe(30);
   });
 
-  it("excludes paused and cancelled subscriptions from active totals", () => {
+  it("excludes paused and cancelled subscriptions from active totals and detects overdue renewals", () => {
     const subs = [
       makeSub({ id: "1", price: 120, billing_frequency: "anual", status: "activa", next_renewal_date: "2026-12-30" }),
       makeSub({ id: "2", price: 15, billing_frequency: "mensual", status: "pausada", next_renewal_date: "2026-12-29" }),
       makeSub({ id: "3", price: 20, billing_frequency: "mensual", status: "cancelada", next_renewal_date: "2026-12-28" }),
+      makeSub({ id: "4", price: 10, billing_frequency: "mensual", status: "activa", next_renewal_date: "2026-12-20" }),
     ];
-    const summary = computeSubscriptionSummary(subs, "2026-12-27", 30);
-    expect(summary.activeCount).toBe(1);
+    const summary = computeSubscriptionSummary(subs, "2026-12-27", 30, "EUR");
+    expect(summary.activeCount).toBe(2);
     expect(summary.pausedCount).toBe(1);
     expect(summary.cancelledCount).toBe(1);
-    expect(summary.monthlyNormalizedTotal).toBe(10);
-    expect(summary.annualNormalizedTotal).toBe(120);
+    expect(summary.monthlyNormalizedTotal).toBe(20);
+    expect(summary.annualNormalizedTotal).toBe(240);
     expect(summary.upcomingRenewals).toHaveLength(1);
     expect(summary.upcomingRenewals[0].daysUntil).toBe(3);
+    expect(summary.overdueRenewals).toHaveLength(1);
+    expect(summary.overdueRenewals[0].daysUntil).toBe(-7);
   });
 
-  it("computes realized monthly income, expenses, net balance, and category shares strictly from DB rows", () => {
+  it("computes realized monthly income, expenses, net balance, and isolates secondary currencies", () => {
     const txs = [
       makeTx({ id: "1", type: "income", amount: 2500, category: "Nómina", transaction_date: "2026-12-01" }),
       makeTx({ id: "2", type: "expense", amount: 800, category: "Vivienda", periodicity: "mensual", transaction_date: "2026-12-02" }),
       makeTx({ id: "3", type: "expense", amount: 200, category: "Alimentación", periodicity: "unico", transaction_date: "2026-12-15" }),
-      // Different month should not pollute December
       makeTx({ id: "4", type: "expense", amount: 999, category: "Otros", transaction_date: "2026-11-15" }),
+      makeTx({ id: "5", type: "expense", amount: 45, currency: "USD", category: "Software", transaction_date: "2026-12-18" }),
     ];
 
-    const dec = computeMonthlyFinance(txs, "2026-12");
+    const dec = computeMonthlyFinance(txs, "2026-12", "EUR");
     expect(dec.realIncome).toBe(2500);
     expect(dec.realExpenses).toBe(1000);
     expect(dec.netBalance).toBe(1500);
     expect(dec.recurringExpensesInMonth).toBe(800);
+    expect(dec.hasOtherCurrencies).toBe(true);
+    expect(dec.otherCurrencies).toEqual([
+      { currency: "USD", income: 0, expenses: 45, net: -45 },
+    ]);
     expect(dec.expensesByCategory).toEqual([
       { category: "Vivienda", amount: 800, share: 80 },
       { category: "Alimentación", amount: 200, share: 20 },
     ]);
 
-    const evo = computeMonthlyEvolution(txs, 2, "2026-12");
+    const evo = computeMonthlyEvolution(txs, 2, "2026-12", "EUR");
     expect(evo).toEqual([
       { monthKey: "2026-11", income: 0, expenses: 999, net: -999 },
       { monthKey: "2026-12", income: 2500, expenses: 1000, net: 1500 },
     ]);
   });
 
-  it("builds a 60-day upcoming payment schedule with multiple cycles for monthly services", () => {
+  it("builds a 60-day schedule, clamps Jan 31 -> Feb 28, and fast-forwards overdue subscriptions", () => {
     const subs = [
       makeSub({
         id: "m1",
         name: "Nube",
         price: 9.99,
         billing_frequency: "mensual",
-        next_renewal_date: "2026-12-30",
+        next_renewal_date: "2027-01-31",
+        status: "activa",
+      }),
+      makeSub({
+        id: "m2",
+        name: "Dominio vencido",
+        price: 12,
+        billing_frequency: "mensual",
+        next_renewal_date: "2026-10-15",
         status: "activa",
       }),
     ];
-    const events = getUpcomingPaymentSchedule(subs, "2026-12-27", 60);
-    expect(events.length).toBe(2);
-    expect(events[0].date).toBe("2026-12-30");
-    expect(events[1].date).toBe("2027-01-30");
+    const events = getUpcomingPaymentSchedule(subs, "2027-01-25", 45);
+    const nubeDates = events.filter((e) => e.subscriptionId === "m1").map((e) => e.date);
+    expect(nubeDates).toEqual(["2027-01-31", "2027-02-28"]);
+
+    const overdueEvents = events.filter((e) => e.subscriptionId === "m2");
+    expect(overdueEvents[0].daysUntil).toBeLessThan(0);
+    expect(overdueEvents.some((e) => e.date === "2027-02-15")).toBe(true);
   });
 
-  it("formats European currency, dates, and task recurrence correctly", () => {
+  it("clamps end-of-month task recurrence, parses European decimals, and validates HTTPS URLs", () => {
     expect(formatCurrency(1234.5, "EUR")).toContain("€");
     expect(formatShortDate("2026-12-27")).toBe("27/12/2026");
-    expect(addRecurrenceDate("2026-12-27", "semanal")).toBe("2027-01-03");
-    expect(addRecurrenceDate("2026-12-27", "mensual")).toBe("2027-01-27");
+    expect(formatShortMonth("2026-09")).toBe("Sep");
+    expect(pluralize(1, "pago", "pagos")).toBe("1 pago");
+    expect(pluralize(3, "pago", "pagos")).toBe("3 pagos");
+    expect(parseDecimalInput("12,50")).toBe(12.5);
+    expect(parseDecimalInput("1.234,56 €")).toBe(1234.56);
+    expect(parseDecimalInput("9.99")).toBe(9.99);
+    expect(addRecurrenceDate("2026-01-31", "mensual")).toBe("2026-02-28");
+    expect(addRecurrenceDate("2028-01-31", "mensual")).toBe("2028-02-29");
+    expect(addRecurrenceDate("2024-02-29", "anual")).toBe("2025-02-28");
+    expect(isSafeHttpsUrl("https://images.unsplash.com/photo-1")).toBe(true);
+    expect(isSafeHttpsUrl("javascript:alert(1)")).toBe(false);
+    expect(isSafeHttpsUrl("http://insecure.example.com")).toBe(false);
+  });
+
+  it("advances subscription renewal dates accurately and separates multi-currency totals", () => {
+    expect(
+      advanceSubscriptionRenewalDate(
+        makeSub({ billing_frequency: "mensual", next_renewal_date: "2026-01-31" }),
+      ),
+    ).toBe("2026-02-28");
+    expect(
+      advanceSubscriptionRenewalDate(
+        makeSub({ billing_frequency: "anual", next_renewal_date: "2024-02-29" }),
+      ),
+    ).toBe("2025-02-28");
+    expect(
+      advanceSubscriptionRenewalDate(
+        makeSub({
+          billing_frequency: "personalizada",
+          custom_interval_value: 14,
+          custom_interval_unit: "dias",
+          next_renewal_date: "2026-12-27",
+        }),
+      ),
+    ).toBe("2027-01-10");
+
+    const mixed = computeSubscriptionTotalsByCurrency([
+      makeSub({ id: "a", price: 120, currency: "EUR", billing_frequency: "anual", status: "activa" }),
+      makeSub({ id: "b", price: 20, currency: "USD", billing_frequency: "mensual", status: "activa" }),
+    ]);
+    expect(mixed).toHaveLength(2);
+    expect(mixed.find((m) => m.currency === "EUR")?.monthly).toBe(10);
+    expect(mixed.find((m) => m.currency === "USD")?.monthly).toBe(20);
   });
 });

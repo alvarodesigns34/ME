@@ -1,0 +1,5 @@
+[functions.me-gate]
+verify_jwt = false
+
+[functions.me-assistant]
+verify_jwt = false

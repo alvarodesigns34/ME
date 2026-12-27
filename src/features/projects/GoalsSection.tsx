@@ -1,5 +1,6 @@
 import { useMemo, useState, type FormEvent } from "react";
 import {
+  ArrowUpRight,
   Award,
   Calendar,
   Check,
@@ -88,12 +89,10 @@ export function GoalsSection({ onOpenProject }: GoalsSectionProps) {
       target_date: targetDate || null,
       status,
     };
-    if (editing) {
-      await updateGoal(editing.id, payload);
-    } else {
-      await createGoal(payload);
-    }
-    setModalOpen(false);
+    const ok = editing
+      ? await updateGoal(editing.id, payload)
+      : Boolean(await createGoal(payload));
+    if (ok) setModalOpen(false);
   }
 
   return (
@@ -310,14 +309,14 @@ export function GoalsSection({ onOpenProject }: GoalsSectionProps) {
                   >
                     <input
                       className="me-input"
-                      style={{ minHeight: 36, padding: "6px 12px", fontSize: "var(--text-sm)" }}
+                      style={{ minHeight: 40, padding: "6px 12px" }}
                       value={inputVal}
                       onChange={(e) =>
                         setMilestoneInputs((prev) => ({ ...prev, [goal.id]: e.target.value }))
                       }
                       placeholder="Añadir hito…"
                     />
-                    <button type="submit" className="me-btn me-btn-glass me-btn-sm">
+                    <button type="submit" className="me-btn me-btn-glass me-btn-sm" aria-label="Añadir hito">
                       <Plus size={14} />
                     </button>
                   </form>
@@ -328,21 +327,36 @@ export function GoalsSection({ onOpenProject }: GoalsSectionProps) {
                   <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                     <span className="me-label">Proyectos asociados</span>
                     <div className="me-chips">
-                      {projects.slice(0, 8).map((p) => {
+                      {projects.map((p) => {
                         const linked = linkedProjectIds.has(p.id);
                         return (
-                          <button
+                          <div
                             key={p.id}
-                            type="button"
-                            className="me-chip"
-                            data-active={linked}
-                            onClick={() => toggleGoalProjectLink(goal.id, p.id)}
-                            onDoubleClick={() => onOpenProject(p.id)}
-                            title="Pulsa para vincular o desvincular"
+                            style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
                           >
-                            <FolderKanban size={11} style={{ marginRight: 4, verticalAlign: "-1px" }} />
-                            {p.name}
-                          </button>
+                            <button
+                              type="button"
+                              className="me-chip"
+                              data-active={linked}
+                              onClick={() => toggleGoalProjectLink(goal.id, p.id)}
+                              title="Pulsa para vincular o desvincular"
+                            >
+                              <FolderKanban size={11} style={{ marginRight: 4, verticalAlign: "-1px" }} />
+                              {p.name}
+                            </button>
+                            {linked && (
+                              <button
+                                type="button"
+                                className="me-icon-btn"
+                                style={{ width: 28, height: 28 }}
+                                onClick={() => onOpenProject(p.id)}
+                                aria-label={`Abrir proyecto ${p.name}`}
+                                title="Abrir proyecto"
+                              >
+                                <ArrowUpRight size={13} />
+                              </button>
+                            )}
+                          </div>
                         );
                       })}
                     </div>

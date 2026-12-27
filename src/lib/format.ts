@@ -98,19 +98,61 @@ export function formatMonthLabel(monthKey: string): string {
   return raw.charAt(0).toUpperCase() + raw.slice(1);
 }
 
+const SHORT_MONTHS_ES = [
+  "Ene",
+  "Feb",
+  "Mar",
+  "Abr",
+  "May",
+  "Jun",
+  "Jul",
+  "Ago",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dic",
+] as const;
+
 /**
- * Formats a YYYY-MM month key into short Spanish month (e.g. "Dic").
+ * Formats a YYYY-MM month key into a consistent 3-letter Spanish month (e.g. "Sep", "Dic").
  */
 export function formatShortMonth(monthKey: string): string {
-  const [yStr, mStr] = monthKey.split("-");
-  const y = Number(yStr);
+  const [, mStr] = monthKey.split("-");
   const m = Number(mStr);
-  if (!y || !m) return monthKey;
-  const date = new Date(y, m - 1, 1);
-  const raw = new Intl.DateTimeFormat("es-ES", { month: "short" })
-    .format(date)
-    .replace(".", "");
-  return raw.charAt(0).toUpperCase() + raw.slice(1);
+  if (!m || m < 1 || m > 12) return monthKey;
+  return SHORT_MONTHS_ES[m - 1];
+}
+
+/**
+ * Formats Spanish singular/plural counts cleanly (e.g. "1 tarea" vs "3 tareas").
+ */
+export function pluralize(count: number, singular: string, plural: string): string {
+  return `${count} ${count === 1 ? singular : plural}`;
+}
+
+/**
+ * Parses European/Spanish or US decimal input (accepts "12,50", "12.50", "1.234,50").
+ */
+export function parseDecimalInput(raw: string): number {
+  const cleaned = raw.trim().replace(/\s+/g, "").replace(/[€$£]/g, "");
+  if (!cleaned) return Number.NaN;
+  // If both "." and "," appear, determine which is the decimal separator by last index
+  const lastComma = cleaned.lastIndexOf(",");
+  const lastDot = cleaned.lastIndexOf(".");
+  let normalized = cleaned;
+  if (lastComma !== -1 && lastDot !== -1) {
+    if (lastComma > lastDot) {
+      // European format: 1.234,56
+      normalized = cleaned.replace(/\./g, "").replace(",", ".");
+    } else {
+      // US format: 1,234.56
+      normalized = cleaned.replace(/,/g, "");
+    }
+  } else if (lastComma !== -1) {
+    normalized = cleaned.replace(",", ".");
+  }
+  const num = Number(normalized);
+  return Number.isFinite(num) ? num : Number.NaN;
 }
 
 /**
@@ -127,6 +169,25 @@ export function parseLocalDate(isoDate: string): Date | null {
 }
 
 /**
+ * Adds N calendar months while clamping end-of-month dates (e.g. Jan 31 + 1 month -> Feb 28/29).
+ */
+export function addMonthsClamped(base: Date, months: number): Date {
+  const totalMonths = base.getFullYear() * 12 + base.getMonth() + months;
+  const targetYear = Math.floor(totalMonths / 12);
+  const targetMonth = ((totalMonths % 12) + 12) % 12;
+  const maxDay = new Date(targetYear, targetMonth + 1, 0).getDate();
+  const clampedDay = Math.min(base.getDate(), maxDay);
+  return new Date(targetYear, targetMonth, clampedDay);
+}
+
+/**
+ * Adds N calendar years while clamping Feb 29 on non-leap years to Feb 28.
+ */
+export function addYearsClamped(base: Date, years: number): Date {
+  return addMonthsClamped(base, years * 12);
+}
+
+/**
  * Computes whole days between two YYYY-MM-DD strings (target - base).
  */
 export function diffDays(baseIso: string, targetIso: string): number {
@@ -138,27 +199,39 @@ export function diffDays(baseIso: string, targetIso: string): number {
 }
 
 /**
- * Advances an ISO date string by a recurrence cadence.
+ * Advances an ISO date string by a recurrence cadence without end-of-month overflow.
  */
 export function addRecurrenceDate(
   isoDate: string,
   recurrence: "diaria" | "semanal" | "mensual" | "anual",
 ): string {
   const base = parseLocalDate(isoDate) ?? new Date();
-  const next = new Date(base.getFullYear(), base.getMonth(), base.getDate());
+  let next: Date;
   switch (recurrence) {
     case "diaria":
-      next.setDate(next.getDate() + 1);
+      next = new Date(base.getFullYear(), base.getMonth(), base.getDate() + 1);
       break;
     case "semanal":
-      next.setDate(next.getDate() + 7);
+      next = new Date(base.getFullYear(), base.getMonth(), base.getDate() + 7);
       break;
     case "mensual":
-      next.setMonth(next.getMonth() + 1);
+      next = addMonthsClamped(base, 1);
       break;
     case "anual":
-      next.setFullYear(next.getFullYear() + 1);
+      next = addYearsClamped(base, 1);
       break;
   }
   return getTodayIso(next);
+}
+
+/**
+ * Validates that a URL uses strict https:// protocol.
+ */
+export function isSafeHttpsUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw.trim());
+    return u.protocol === "https:";
+  } catch {
+    return false;
+  }
 }

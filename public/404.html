@@ -8,7 +8,8 @@
       (function () {
         var base = "/ME/";
         var path = window.location.pathname.replace(/^\/ME\/?/, "");
-        var target = base + (path ? "#/" + path : "#/inicio");
+        var search = window.location.search || "";
+        var target = base + search + (path ? "#/" + path : "#/inicio");
         window.location.replace(target);
       })();
     </script>

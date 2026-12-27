@@ -20,24 +20,17 @@
     <meta name="format-detection" content="telephone=no" />
 
     <!-- Adaptive System Theme Colors -->
-    <meta name="theme-color" content="#F2F4F8" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#090B10" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#eef2f8" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#05070c" media="(prefers-color-scheme: dark)" />
 
-    <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
-    <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230C0F16'/%3E%3Ctext x='32' y='41' text-anchor='middle' fill='%23F8FAFC' font-family='-apple-system,sans-serif' font-size='24' font-weight='700'%3EME%3C/text%3E%3C/svg%3E"
+    />
+    <link rel="apple-touch-icon" sizes="180x180" href="%BASE_URL%icons/apple-touch-icon.png" />
 
-    <script>
-      (function () {
-        try {
-          var pref = localStorage.getItem("me:theme") || "system";
-          var dark =
-            pref === "dark" ||
-            (pref === "system" &&
-              window.matchMedia("(prefers-color-scheme: dark)").matches);
-          document.documentElement.dataset.theme = dark ? "dark" : "light";
-        } catch (e) {}
-      })();
-    </script>
+    <script src="%BASE_URL%theme-init.js"></script>
   </head>
   <body>
     <div id="root"></div>

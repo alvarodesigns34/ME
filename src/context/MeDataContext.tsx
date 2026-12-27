@@ -4,13 +4,15 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
 import type { Session, User } from "@supabase/supabase-js";
 import { isSupabaseConfigured, supabase } from "../lib/supabase";
+import { extractEdgeError } from "../lib/edgeErrors";
 import { addRecurrenceDate, getTodayIso } from "../lib/format";
-import { roundMoney } from "../lib/finance";
+import { advanceSubscriptionRenewalDate, roundMoney } from "../lib/finance";
 import { useTheme } from "./ThemeContext";
 import { useToast } from "./ToastContext";
 import {
@@ -29,6 +31,8 @@ import {
   type Task,
   type Transaction,
 } from "../types/domain";
+
+export type AuthGateStatus = "checking" | "authorized" | "unauthorized" | "error";
 
 interface LocalStoreShape {
   profile: Profile;
@@ -97,21 +101,35 @@ export interface MeDataContextValue {
   // Auth & Connection
   isCloudConfigured: boolean;
   isLocalPreview: boolean;
+  isAuthorized: boolean;
+  authGateStatus: AuthGateStatus;
   authLoading: boolean;
   dataLoading: boolean;
   isOnline: boolean;
   session: Session | null;
   user: User | null;
-  signIn: (email: string, password: string) => Promise<{ error: string | null }>;
+  verifyAccessKey: (
+    accessKey: string,
+  ) => Promise<{ ok: boolean; error?: string; locked?: boolean }>;
+  authorizeAccount: (
+    accessKey: string,
+  ) => Promise<{ ok: boolean; error?: string; locked?: boolean }>;
+  signIn: (
+    email: string,
+    password: string,
+    accessKey?: string,
+  ) => Promise<{ error: string | null }>;
   signUp: (
     email: string,
     password: string,
     displayName: string,
+    accessKey?: string,
   ) => Promise<{ error: string | null; needsConfirmation?: boolean }>;
   signOut: () => Promise<void>;
   enterLocalPreview: () => void;
   exitLocalPreview: () => void;
   refreshAll: () => Promise<void>;
+  exportUserDataJson: () => void;
 
   // Domain State
   profile: Profile | null;
@@ -129,8 +147,9 @@ export interface MeDataContextValue {
   // Profile & Categories
   updateProfile: (
     patch: Partial<Pick<Profile, "display_name" | "preferred_currency" | "theme_preference" | "dashboard_config">>,
-  ) => Promise<void>;
-  updateDashboardConfig: (config: DashboardConfig) => Promise<void>;
+    options?: { silent?: boolean },
+  ) => Promise<boolean>;
+  updateDashboardConfig: (config: DashboardConfig) => Promise<boolean>;
   createCategory: (
     input: Pick<Category, "name" | "scope" | "color" | "icon">,
   ) => Promise<Category | null>;
@@ -140,7 +159,7 @@ export interface MeDataContextValue {
   createIdea: (
     input: Partial<Omit<Idea, "id" | "user_id" | "created_at" | "updated_at">> & { title: string },
   ) => Promise<Idea | null>;
-  updateIdea: (id: string, patch: Partial<Idea>) => Promise<void>;
+  updateIdea: (id: string, patch: Partial<Idea>) => Promise<boolean>;
   deleteIdea: (id: string) => Promise<void>;
   convertIdeaToProject: (idea: Idea, coverStyle?: CoverStyle) => Promise<Project | null>;
 
@@ -148,14 +167,14 @@ export interface MeDataContextValue {
   createProject: (
     input: Partial<Omit<Project, "id" | "user_id" | "created_at" | "updated_at">> & { name: string },
   ) => Promise<Project | null>;
-  updateProject: (id: string, patch: Partial<Project>) => Promise<void>;
+  updateProject: (id: string, patch: Partial<Project>) => Promise<boolean>;
   deleteProject: (id: string) => Promise<void>;
 
   // Goals
   createGoal: (
     input: Partial<Omit<Goal, "id" | "user_id" | "created_at" | "updated_at">> & { title: string },
   ) => Promise<Goal | null>;
-  updateGoal: (id: string, patch: Partial<Goal>) => Promise<void>;
+  updateGoal: (id: string, patch: Partial<Goal>) => Promise<boolean>;
   deleteGoal: (id: string) => Promise<void>;
   toggleGoalProjectLink: (goalId: string, projectId: string) => Promise<void>;
 
@@ -169,23 +188,30 @@ export interface MeDataContextValue {
   // Tasks
   createTask: (
     input: Partial<Omit<Task, "id" | "user_id" | "created_at" | "updated_at">> & { title: string },
+    options?: { silent?: boolean },
   ) => Promise<Task | null>;
-  updateTask: (id: string, patch: Partial<Task>) => Promise<void>;
+  updateTask: (id: string, patch: Partial<Task>) => Promise<boolean>;
   toggleTaskComplete: (task: Task) => Promise<void>;
   deleteTask: (id: string) => Promise<void>;
 
   // Finance: Transactions & Subscriptions
   createTransaction: (
     input: Omit<Transaction, "id" | "user_id" | "created_at" | "updated_at">,
+    options?: { silent?: boolean },
   ) => Promise<Transaction | null>;
-  updateTransaction: (id: string, patch: Partial<Transaction>) => Promise<void>;
+  updateTransaction: (id: string, patch: Partial<Transaction>) => Promise<boolean>;
   deleteTransaction: (id: string) => Promise<void>;
 
   createSubscription: (
     input: Omit<Subscription, "id" | "user_id" | "created_at" | "updated_at">,
   ) => Promise<Subscription | null>;
-  updateSubscription: (id: string, patch: Partial<Subscription>) => Promise<void>;
+  updateSubscription: (
+    id: string,
+    patch: Partial<Subscription>,
+    options?: { silent?: boolean },
+  ) => Promise<boolean>;
   deleteSubscription: (id: string) => Promise<void>;
+  recordSubscriptionPayment: (sub: Subscription) => Promise<void>;
 
   // Activity & Attachments
   createActivity: (
@@ -194,7 +220,7 @@ export interface MeDataContextValue {
     },
     file?: File | null,
   ) => Promise<ActivityEntry | null>;
-  updateActivity: (id: string, patch: Partial<ActivityEntry>) => Promise<void>;
+  updateActivity: (id: string, patch: Partial<ActivityEntry>) => Promise<boolean>;
   deleteActivity: (id: string) => Promise<void>;
   getAttachmentUrl: (path: string) => Promise<string | null>;
 }
@@ -208,6 +234,7 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(isSupabaseConfigured);
   const [dataLoading, setDataLoading] = useState<boolean>(false);
+  const [authGateStatus, setAuthGateStatus] = useState<AuthGateStatus>("checking");
   const [isLocalPreview, setIsLocalPreview] = useState<boolean>(false);
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== "undefined" ? navigator.onLine : true,
@@ -226,6 +253,13 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
   const [activities, setActivities] = useState<ActivityEntry[]>([]);
 
   const user = session?.user ?? null;
+  const userId = user?.id ?? null;
+  const isAuthorized = authGateStatus === "authorized";
+
+  const refreshSeqRef = useRef(0);
+  const loadedUserIdRef = useRef<string | null>(null);
+  const inFlightTaskToggleRef = useRef<Set<string>>(new Set());
+  const inFlightSubPaymentRef = useRef<Set<string>>(new Set());
 
   // Network online/offline awareness
   useEffect(() => {
@@ -280,10 +314,14 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  // Load all user records from Supabase (RLS enforced)
+  // Load all user records from Supabase (RLS + is_authorized enforced)
+  // Keyed off primitive `userId` so background JWT refreshes never unmount views or clear forms.
   const refreshAll = useCallback(async () => {
+    const seq = ++refreshSeqRef.current;
+
     if (isLocalPreview) {
       const local = loadLocalStore();
+      setAuthGateStatus("authorized");
       setProfile(local.profile);
       setCategories(local.categories);
       setIdeas(local.ideas);
@@ -295,15 +333,57 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
       setTransactions(local.transactions);
       setSubscriptions(local.subscriptions);
       setActivities(local.activities);
+      loadedUserIdRef.current = LOCAL_USER_ID;
       return;
     }
 
-    if (!supabase || !user) return;
+    if (!supabase || !userId) return;
 
-    setDataLoading(true);
+    const isInitialForUser = loadedUserIdRef.current !== userId;
+    if (isInitialForUser) {
+      setDataLoading(true);
+      setAuthGateStatus("checking");
+    }
+
     try {
+      // Check server-enforced owner authorization first
+      const { data: profileData, error: profileErr } = await supabase
+        .from("profiles")
+        .select("*")
+        .eq("id", userId)
+        .maybeSingle();
+
+      if (seq !== refreshSeqRef.current) return;
+
+      if (profileErr) {
+        if (isInitialForUser) setAuthGateStatus("error");
+        showToast("No se pudo comprobar tu perfil en Supabase. Comprueba la conexión.", "error");
+        return;
+      }
+
+      const p = profileData as Profile | null;
+      if (p) {
+        setProfile(p);
+        if (p.theme_preference) setPreference(p.theme_preference);
+      }
+
+      if (!p || p.is_authorized !== true) {
+        setAuthGateStatus("unauthorized");
+        loadedUserIdRef.current = null;
+        setCategories([]);
+        setIdeas([]);
+        setProjects([]);
+        setGoals([]);
+        setGoalProjects([]);
+        setMilestones([]);
+        setTasks([]);
+        setTransactions([]);
+        setSubscriptions([]);
+        setActivities([]);
+        return;
+      }
+
       const [
-        profileRes,
         categoriesRes,
         ideasRes,
         projectsRes,
@@ -315,7 +395,6 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
         subscriptionsRes,
         activitiesRes,
       ] = await Promise.all([
-        supabase.from("profiles").select("*").eq("id", user.id).maybeSingle(),
         supabase.from("categories").select("*").order("name", { ascending: true }),
         supabase.from("ideas").select("*").order("created_at", { ascending: false }),
         supabase.from("projects").select("*").order("updated_at", { ascending: false }),
@@ -338,19 +417,7 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
           .order("created_at", { ascending: false }),
       ]);
 
-      if (profileRes.data) {
-        const p = profileRes.data as Profile;
-        setProfile(p);
-        if (p.theme_preference) setPreference(p.theme_preference);
-      } else {
-        // Ensure profile row exists if created before trigger
-        const { data: createdProfile } = await supabase
-          .from("profiles")
-          .upsert({ id: user.id, display_name: "" })
-          .select()
-          .single();
-        if (createdProfile) setProfile(createdProfile as Profile);
-      }
+      if (seq !== refreshSeqRef.current) return;
 
       setCategories((categoriesRes.data ?? []) as Category[]);
       setIdeas((ideasRes.data ?? []) as Idea[]);
@@ -372,17 +439,27 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
         })),
       );
       setActivities((activitiesRes.data ?? []) as ActivityEntry[]);
+      loadedUserIdRef.current = userId;
+      setAuthGateStatus("authorized");
     } catch {
+      if (seq !== refreshSeqRef.current) return;
+      if (isInitialForUser) setAuthGateStatus("error");
       showToast("Error al sincronizar tus datos con Supabase.", "error");
     } finally {
-      setDataLoading(false);
+      if (seq === refreshSeqRef.current) {
+        setDataLoading(false);
+      }
     }
-  }, [isLocalPreview, setPreference, showToast, user]);
+  }, [isLocalPreview, setPreference, showToast, userId]);
 
   useEffect(() => {
-    if (isLocalPreview || user) {
+    if (isLocalPreview || userId) {
       refreshAll();
     } else {
+      refreshSeqRef.current += 1;
+      loadedUserIdRef.current = null;
+      setAuthGateStatus("unauthorized");
+      setDataLoading(false);
       setProfile(null);
       setCategories([]);
       setIdeas([]);
@@ -395,17 +472,96 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
       setSubscriptions([]);
       setActivities([]);
     }
-  }, [isLocalPreview, refreshAll, user]);
+  }, [isLocalPreview, refreshAll, userId]);
 
-  // Auth methods
-  const signIn = useCallback(async (email: string, password: string) => {
-    if (!supabase) return { error: "Supabase no está configurado." };
-    const { error } = await supabase.auth.signInWithPassword({ email, password });
-    return { error: error ? error.message : null };
+  // Zero-trust access key gate verification (bcrypt + hashed-IP lockout on Edge Function)
+  const verifyAccessKey = useCallback(async (accessKey: string) => {
+    if (!supabase) return { ok: false, error: "Supabase no está configurado." };
+    try {
+      const { data, error } = await supabase.functions.invoke("me-gate", {
+        body: { mode: "verify", access_key: accessKey },
+      });
+      if (data?.ok === true) return { ok: true };
+      const parsed = await extractEdgeError(
+        error,
+        data,
+        "Clave de acceso incorrecta.",
+      );
+      return {
+        ok: false,
+        error: parsed.message,
+        locked: Boolean(parsed.locked || parsed.status === 429),
+      };
+    } catch {
+      return { ok: false, error: "No se pudo verificar la clave en el servidor." };
+    }
   }, []);
 
+  const authorizeAccount = useCallback(
+    async (accessKey: string) => {
+      if (!supabase) return { ok: false, error: "Supabase no está configurado." };
+      try {
+        const { data, error } = await supabase.functions.invoke("me-gate", {
+          body: { mode: "authorize", access_key: accessKey },
+        });
+        if (data?.ok === true && data?.authorized === true) {
+          await refreshAll();
+          showToast("Acceso autorizado correctamente.", "success");
+          return { ok: true };
+        }
+        const parsed = await extractEdgeError(
+          error,
+          data,
+          "No se pudo autorizar la cuenta.",
+        );
+        return {
+          ok: false,
+          error: parsed.message,
+          locked: Boolean(parsed.locked || parsed.status === 429),
+        };
+      } catch {
+        return { ok: false, error: "Error al autorizar la cuenta en el servidor." };
+      }
+    },
+    [refreshAll, showToast],
+  );
+
+  // Auth methods (optionally authorize immediately with the unlocked access key)
+  const signIn = useCallback(
+    async (email: string, password: string, accessKey?: string) => {
+      if (!supabase) return { error: "Supabase no está configurado." };
+      const { error } = await supabase.auth.signInWithPassword({ email, password });
+      if (error) return { error: error.message };
+
+      if (accessKey && accessKey.trim()) {
+        const { data: gateData, error: gateErr } = await supabase.functions.invoke(
+          "me-gate",
+          {
+            body: { mode: "authorize", access_key: accessKey.trim() },
+          },
+        );
+        if (!gateData?.ok || !gateData?.authorized) {
+          const parsed = await extractEdgeError(
+            gateErr,
+            gateData,
+            "No se pudo autorizar esta cuenta con la clave privada.",
+          );
+          return { error: parsed.message };
+        }
+        await refreshAll();
+      }
+      return { error: null };
+    },
+    [refreshAll],
+  );
+
   const signUp = useCallback(
-    async (email: string, password: string, displayName: string) => {
+    async (
+      email: string,
+      password: string,
+      displayName: string,
+      accessKey?: string,
+    ) => {
       if (!supabase) return { error: "Supabase no está configurado." };
       const { data, error } = await supabase.auth.signUp({
         email,
@@ -415,12 +571,31 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
         },
       });
       if (error) return { error: error.message };
+
+      if (data.session && accessKey && accessKey.trim()) {
+        const { data: gateData, error: gateErr } = await supabase.functions.invoke(
+          "me-gate",
+          {
+            body: { mode: "authorize", access_key: accessKey.trim() },
+          },
+        );
+        if (!gateData?.ok || !gateData?.authorized) {
+          const parsed = await extractEdgeError(
+            gateErr,
+            gateData,
+            "Cuenta creada, pero no se pudo autorizar con la clave privada.",
+          );
+          return { error: parsed.message };
+        }
+        await refreshAll();
+      }
+
       return {
         error: null,
         needsConfirmation: !data.session,
       };
     },
-    [],
+    [refreshAll],
   );
 
   const signOut = useCallback(async () => {
@@ -441,7 +616,7 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
     setIsLocalPreview(false);
   }, []);
 
-  const currentUserId = isLocalPreview ? LOCAL_USER_ID : (user?.id ?? "");
+  const currentUserId = isLocalPreview ? LOCAL_USER_ID : (userId ?? "");
 
   // Helper to log automatic activity entries cleanly
   const logAutoActivity = useCallback(
@@ -483,11 +658,11 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      if (!supabase || !user) return;
+      if (!supabase || !userId) return;
       const { data } = await supabase
         .from("activity_entries")
         .insert({
-          user_id: user.id,
+          user_id: userId,
           entry_type: payload.entry_type,
           title: payload.title,
           content: payload.content ?? "",
@@ -501,13 +676,13 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
         .single();
       if (data) setActivities((prev) => [data as ActivityEntry, ...prev]);
     },
-    [isLocalPreview, persistLocal, user],
+    [isLocalPreview, persistLocal, userId],
   );
 
   // ---------------- PROFILE & CATEGORIES ----------------
 
   const updateProfile = useCallback<MeDataContextValue["updateProfile"]>(
-    async (patch) => {
+    async (patch, options) => {
       if (patch.theme_preference) setPreference(patch.theme_preference);
       if (isLocalPreview) {
         setProfile((prev) => {
@@ -516,29 +691,30 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
           persistLocal({ profile: next });
           return next;
         });
-        showToast("Preferencias actualizadas.", "success");
-        return;
+        if (!options?.silent) showToast("Preferencias actualizadas.", "success");
+        return true;
       }
-      if (!supabase || !user) return;
+      if (!supabase || !userId) return false;
       const { data, error } = await supabase
         .from("profiles")
         .update(patch)
-        .eq("id", user.id)
+        .eq("id", userId)
         .select()
         .single();
       if (error) {
         showToast("No se pudieron guardar los cambios del perfil.", "error");
-        return;
+        return false;
       }
       setProfile(data as Profile);
-      showToast("Preferencias guardadas.", "success");
+      if (!options?.silent) showToast("Preferencias guardadas.", "success");
+      return true;
     },
-    [isLocalPreview, persistLocal, setPreference, showToast, user],
+    [isLocalPreview, persistLocal, setPreference, showToast, userId],
   );
 
   const updateDashboardConfig = useCallback(
     async (config: DashboardConfig) => {
-      await updateProfile({ dashboard_config: config });
+      return updateProfile({ dashboard_config: config });
     },
     [updateProfile],
   );
@@ -565,10 +741,10 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
         showToast("Categoría creada.", "success");
         return item;
       }
-      if (!supabase || !user) return null;
+      if (!supabase || !userId) return null;
       const { data, error } = await supabase
         .from("categories")
-        .insert({ ...input, name: trimmed, user_id: user.id })
+        .insert({ ...input, name: trimmed, user_id: userId })
         .select()
         .single();
       if (error) {
@@ -580,7 +756,7 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
       showToast("Categoría creada.", "success");
       return created;
     },
-    [isLocalPreview, persistLocal, showToast, user],
+    [isLocalPreview, persistLocal, showToast, userId],
   );
 
   const deleteCategory = useCallback(
@@ -640,10 +816,10 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
         return item;
       }
 
-      if (!supabase || !user) return null;
+      if (!supabase || !userId) return null;
       const { data, error } = await supabase
         .from("ideas")
-        .insert({ ...base, user_id: user.id })
+        .insert({ ...base, user_id: userId })
         .select()
         .single();
       if (error) {
@@ -655,7 +831,7 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
       showToast("Idea guardada.", "success");
       return created;
     },
-    [isLocalPreview, persistLocal, showToast, user],
+    [isLocalPreview, persistLocal, showToast, userId],
   );
 
   const updateIdea = useCallback<MeDataContextValue["updateIdea"]>(
@@ -669,9 +845,9 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
           return next;
         });
         showToast("Idea actualizada.", "success");
-        return;
+        return true;
       }
-      if (!supabase) return;
+      if (!supabase) return false;
       const { data, error } = await supabase
         .from("ideas")
         .update(patch)
@@ -680,10 +856,11 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
         .single();
       if (error) {
         showToast("No se pudo actualizar la idea.", "error");
-        return;
+        return false;
       }
       setIdeas((prev) => prev.map((i) => (i.id === id ? (data as Idea) : i)));
       showToast("Idea actualizada.", "success");
+      return true;
     },
     [isLocalPreview, persistLocal, showToast],
   );
@@ -747,10 +924,10 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
         return item;
       }
 
-      if (!supabase || !user) return null;
+      if (!supabase || !userId) return null;
       const { data, error } = await supabase
         .from("projects")
-        .insert({ ...base, user_id: user.id })
+        .insert({ ...base, user_id: userId })
         .select()
         .single();
       if (error) {
@@ -762,7 +939,7 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
       showToast("Proyecto creado.", "success");
       return created;
     },
-    [isLocalPreview, persistLocal, showToast, user],
+    [isLocalPreview, persistLocal, showToast, userId],
   );
 
   const updateProject = useCallback<MeDataContextValue["updateProject"]>(
@@ -784,9 +961,9 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
           });
         }
         showToast("Proyecto actualizado.", "success");
-        return;
+        return true;
       }
-      if (!supabase) return;
+      if (!supabase) return false;
       const { data, error } = await supabase
         .from("projects")
         .update(patch)
@@ -795,7 +972,7 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
         .single();
       if (error) {
         showToast("No se pudo actualizar el proyecto.", "error");
-        return;
+        return false;
       }
       setProjects((prev) => prev.map((p) => (p.id === id ? (data as Project) : p)));
       if (patch.status === "completado" && previous?.status !== "completado") {
@@ -806,6 +983,7 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
         });
       }
       showToast("Proyecto actualizado.", "success");
+      return true;
     },
     [isLocalPreview, logAutoActivity, persistLocal, projects, showToast],
   );
@@ -828,6 +1006,25 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
           persistLocal({ tasks: next });
           return next;
         });
+        setGoalProjects((prev) => {
+          const next = prev.filter((gp) => gp.project_id !== id);
+          persistLocal({ goalProjects: next });
+          return next;
+        });
+        setIdeas((prev) => {
+          const next = prev.map((i) =>
+            i.converted_project_id === id ? { ...i, converted_project_id: null } : i,
+          );
+          persistLocal({ ideas: next });
+          return next;
+        });
+        setActivities((prev) => {
+          const next = prev.map((a) =>
+            a.project_id === id ? { ...a, project_id: null } : a,
+          );
+          persistLocal({ activities: next });
+          return next;
+        });
         showToast("Proyecto eliminado.", "info");
         return;
       }
@@ -840,6 +1037,15 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
       setProjects((prev) => prev.filter((p) => p.id !== id));
       setMilestones((prev) => prev.filter((m) => m.project_id !== id));
       setTasks((prev) => prev.map((t) => (t.project_id === id ? { ...t, project_id: null } : t)));
+      setGoalProjects((prev) => prev.filter((gp) => gp.project_id !== id));
+      setIdeas((prev) =>
+        prev.map((i) =>
+          i.converted_project_id === id ? { ...i, converted_project_id: null } : i,
+        ),
+      );
+      setActivities((prev) =>
+        prev.map((a) => (a.project_id === id ? { ...a, project_id: null } : a)),
+      );
       showToast("Proyecto eliminado.", "info");
     },
     [isLocalPreview, persistLocal, showToast],
@@ -915,10 +1121,10 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
         showToast("Objetivo creado.", "success");
         return item;
       }
-      if (!supabase || !user) return null;
+      if (!supabase || !userId) return null;
       const { data, error } = await supabase
         .from("goals")
-        .insert({ ...base, user_id: user.id })
+        .insert({ ...base, user_id: userId })
         .select()
         .single();
       if (error) {
@@ -930,20 +1136,23 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
       showToast("Objetivo creado.", "success");
       return created;
     },
-    [isLocalPreview, persistLocal, showToast, user],
+    [isLocalPreview, persistLocal, showToast, userId],
   );
 
   const updateGoal = useCallback<MeDataContextValue["updateGoal"]>(
     async (id, patch) => {
       const prevGoal = goals.find((g) => g.id === id);
+      const nextCompletedAt =
+        patch.status === "completado"
+          ? (patch.completed_at ?? prevGoal?.completed_at ?? new Date().toISOString())
+          : patch.status !== undefined
+            ? null
+            : patch.completed_at !== undefined
+              ? patch.completed_at
+              : prevGoal?.completed_at ?? null;
       const enrichedPatch: Partial<Goal> = {
         ...patch,
-        completed_at:
-          patch.status === "completado"
-            ? (patch.completed_at ?? new Date().toISOString())
-            : patch.status
-              ? null
-              : patch.completed_at,
+        completed_at: nextCompletedAt,
       };
       if (isLocalPreview) {
         setGoals((prev) => {
@@ -963,9 +1172,9 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
           });
         }
         showToast("Objetivo actualizado.", "success");
-        return;
+        return true;
       }
-      if (!supabase) return;
+      if (!supabase) return false;
       const { data, error } = await supabase
         .from("goals")
         .update(enrichedPatch)
@@ -974,7 +1183,7 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
         .single();
       if (error) {
         showToast("No se pudo actualizar el objetivo.", "error");
-        return;
+        return false;
       }
       setGoals((prev) => prev.map((g) => (g.id === id ? (data as Goal) : g)));
       if (enrichedPatch.status === "completado" && prevGoal?.status !== "completado") {
@@ -985,6 +1194,7 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
         });
       }
       showToast("Objetivo actualizado.", "success");
+      return true;
     },
     [goals, isLocalPreview, logAutoActivity, persistLocal, showToast],
   );
@@ -997,6 +1207,26 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
           persistLocal({ goals: next });
           return next;
         });
+        setMilestones((prev) => {
+          const next = prev.filter((m) => m.goal_id !== id);
+          persistLocal({ milestones: next });
+          return next;
+        });
+        setGoalProjects((prev) => {
+          const next = prev.filter((gp) => gp.goal_id !== id);
+          persistLocal({ goalProjects: next });
+          return next;
+        });
+        setTasks((prev) => {
+          const next = prev.map((t) => (t.goal_id === id ? { ...t, goal_id: null } : t));
+          persistLocal({ tasks: next });
+          return next;
+        });
+        setActivities((prev) => {
+          const next = prev.map((a) => (a.goal_id === id ? { ...a, goal_id: null } : a));
+          persistLocal({ activities: next });
+          return next;
+        });
         showToast("Objetivo eliminado.", "info");
         return;
       }
@@ -1007,6 +1237,12 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
         return;
       }
       setGoals((prev) => prev.filter((g) => g.id !== id));
+      setMilestones((prev) => prev.filter((m) => m.goal_id !== id));
+      setGoalProjects((prev) => prev.filter((gp) => gp.goal_id !== id));
+      setTasks((prev) => prev.map((t) => (t.goal_id === id ? { ...t, goal_id: null } : t)));
+      setActivities((prev) =>
+        prev.map((a) => (a.goal_id === id ? { ...a, goal_id: null } : a)),
+      );
       showToast("Objetivo eliminado.", "info");
     },
     [isLocalPreview, persistLocal, showToast],
@@ -1027,31 +1263,35 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
         });
         return;
       }
-      if (!supabase || !user) return;
+      if (!supabase || !userId) return;
       if (exists) {
         const { error } = await supabase
           .from("goal_projects")
           .delete()
           .eq("goal_id", goalId)
           .eq("project_id", projectId);
-        if (!error) {
-          setGoalProjects((prev) =>
-            prev.filter((gp) => !(gp.goal_id === goalId && gp.project_id === projectId)),
-          );
+        if (error) {
+          showToast("No se pudo desvincular el proyecto.", "error");
+          return;
         }
+        setGoalProjects((prev) =>
+          prev.filter((gp) => !(gp.goal_id === goalId && gp.project_id === projectId)),
+        );
       } else {
         const { error } = await supabase
           .from("goal_projects")
-          .insert({ goal_id: goalId, project_id: projectId, user_id: user.id });
-        if (!error) {
-          setGoalProjects((prev) => [
-            ...prev,
-            { goal_id: goalId, project_id: projectId, user_id: user.id },
-          ]);
+          .insert({ goal_id: goalId, project_id: projectId, user_id: userId });
+        if (error) {
+          showToast("No se pudo vincular el proyecto.", "error");
+          return;
         }
+        setGoalProjects((prev) => [
+          ...prev,
+          { goal_id: goalId, project_id: projectId, user_id: userId },
+        ]);
       }
     },
-    [goalProjects, isLocalPreview, persistLocal, user],
+    [goalProjects, isLocalPreview, persistLocal, showToast, userId],
   );
 
   // ---------------- MILESTONES ----------------
@@ -1087,10 +1327,10 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
         showToast("Hito añadido.", "success");
         return item;
       }
-      if (!supabase || !user) return null;
+      if (!supabase || !userId) return null;
       const { data, error } = await supabase
         .from("milestones")
-        .insert({ ...base, user_id: user.id })
+        .insert({ ...base, user_id: userId })
         .select()
         .single();
       if (error) {
@@ -1102,7 +1342,7 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
       showToast("Hito añadido.", "success");
       return created;
     },
-    [isLocalPreview, milestones.length, persistLocal, showToast, user],
+    [isLocalPreview, milestones.length, persistLocal, showToast, userId],
   );
 
   const toggleMilestone = useCallback(
@@ -1160,15 +1400,19 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
       }
       if (!supabase) return;
       const { error } = await supabase.from("milestones").delete().eq("id", id);
-      if (!error) setMilestones((prev) => prev.filter((m) => m.id !== id));
+      if (error) {
+        showToast("No se pudo eliminar el hito.", "error");
+        return;
+      }
+      setMilestones((prev) => prev.filter((m) => m.id !== id));
     },
-    [isLocalPreview, persistLocal],
+    [isLocalPreview, persistLocal, showToast],
   );
 
   // ---------------- TASKS ----------------
 
   const createTask = useCallback<MeDataContextValue["createTask"]>(
-    async (input) => {
+    async (input, options) => {
       const title = input.title.trim();
       if (!title) return null;
       const now = new Date().toISOString();
@@ -1198,13 +1442,13 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
           persistLocal({ tasks: next });
           return next;
         });
-        showToast("Tarea creada.", "success");
+        if (!options?.silent) showToast("Tarea creada.", "success");
         return item;
       }
-      if (!supabase || !user) return null;
+      if (!supabase || !userId) return null;
       const { data, error } = await supabase
         .from("tasks")
-        .insert({ ...base, user_id: user.id })
+        .insert({ ...base, user_id: userId })
         .select()
         .single();
       if (error) {
@@ -1213,10 +1457,10 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
       }
       const created = data as Task;
       setTasks((prev) => [created, ...prev]);
-      showToast("Tarea creada.", "success");
+      if (!options?.silent) showToast("Tarea creada.", "success");
       return created;
     },
-    [isLocalPreview, persistLocal, showToast, user],
+    [isLocalPreview, persistLocal, showToast, userId],
   );
 
   const updateTask = useCallback<MeDataContextValue["updateTask"]>(
@@ -1230,9 +1474,9 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
           return next;
         });
         showToast("Tarea actualizada.", "success");
-        return;
+        return true;
       }
-      if (!supabase) return;
+      if (!supabase) return false;
       const { data, error } = await supabase
         .from("tasks")
         .update(patch)
@@ -1241,70 +1485,80 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
         .single();
       if (error) {
         showToast("No se pudo actualizar la tarea.", "error");
-        return;
+        return false;
       }
       setTasks((prev) => prev.map((t) => (t.id === id ? (data as Task) : t)));
       showToast("Tarea actualizada.", "success");
+      return true;
     },
     [isLocalPreview, persistLocal, showToast],
   );
 
   const toggleTaskComplete = useCallback(
     async (task: Task) => {
-      const nextCompleted = !task.is_completed;
-      const completedAt = nextCompleted ? new Date().toISOString() : null;
+      if (inFlightTaskToggleRef.current.has(task.id)) return;
+      inFlightTaskToggleRef.current.add(task.id);
+      try {
+        const nextCompleted = !task.is_completed;
+        const completedAt = nextCompleted ? new Date().toISOString() : null;
 
-      if (isLocalPreview) {
-        setTasks((prev) => {
-          const next = prev.map((t) =>
-            t.id === task.id
-              ? { ...t, is_completed: nextCompleted, completed_at: completedAt }
-              : t,
-          );
-          persistLocal({ tasks: next });
-          return next;
-        });
-      } else if (supabase) {
-        const { data, error } = await supabase
-          .from("tasks")
-          .update({ is_completed: nextCompleted, completed_at: completedAt })
-          .eq("id", task.id)
-          .select()
-          .single();
-        if (error) {
-          showToast("No se pudo actualizar el estado de la tarea.", "error");
-          return;
-        }
-        setTasks((prev) => prev.map((t) => (t.id === task.id ? (data as Task) : t)));
-      }
-
-      if (nextCompleted) {
-        await logAutoActivity({
-          entry_type: "tarea_completada",
-          title: `Tarea completada: ${task.title}`,
-          project_id: task.project_id,
-          task_id: task.id,
-          goal_id: task.goal_id,
-        });
-
-        // Spawn next occurrence automatically for recurring tasks
-        if (task.recurrence !== "ninguna") {
-          const nextDue = addRecurrenceDate(task.due_date ?? getTodayIso(), task.recurrence);
-          await createTask({
-            title: task.title,
-            description: task.description,
-            due_date: nextDue,
-            priority: task.priority,
-            category: task.category,
-            project_id: task.project_id,
-            goal_id: task.goal_id,
-            recurrence: task.recurrence,
-            is_today_priority: false,
+        if (isLocalPreview) {
+          setTasks((prev) => {
+            const next = prev.map((t) =>
+              t.id === task.id
+                ? { ...t, is_completed: nextCompleted, completed_at: completedAt }
+                : t,
+            );
+            persistLocal({ tasks: next });
+            return next;
           });
-          showToast(`Tarea completada · Próxima repetición: ${nextDue}`, "success");
-          return;
+        } else if (supabase) {
+          const { data, error } = await supabase
+            .from("tasks")
+            .update({ is_completed: nextCompleted, completed_at: completedAt })
+            .eq("id", task.id)
+            .select()
+            .single();
+          if (error) {
+            showToast("No se pudo actualizar el estado de la tarea.", "error");
+            return;
+          }
+          setTasks((prev) => prev.map((t) => (t.id === task.id ? (data as Task) : t)));
         }
-        showToast("Tarea completada.", "success");
+
+        if (nextCompleted) {
+          await logAutoActivity({
+            entry_type: "tarea_completada",
+            title: `Tarea completada: ${task.title}`,
+            project_id: task.project_id,
+            task_id: task.id,
+            goal_id: task.goal_id,
+          });
+
+          // Spawn next occurrence automatically for recurring tasks (silently so only one toast appears)
+          if (task.recurrence !== "ninguna") {
+            const nextDue = addRecurrenceDate(task.due_date ?? getTodayIso(), task.recurrence);
+            await createTask(
+              {
+                title: task.title,
+                description: task.description,
+                due_date: nextDue,
+                priority: task.priority,
+                category: task.category,
+                project_id: task.project_id,
+                goal_id: task.goal_id,
+                recurrence: task.recurrence,
+                is_today_priority: false,
+              },
+              { silent: true },
+            );
+            showToast(`Tarea completada · Próxima repetición: ${nextDue}`, "success");
+            return;
+          }
+          showToast("Tarea completada.", "success");
+        }
+      } finally {
+        inFlightTaskToggleRef.current.delete(task.id);
       }
     },
     [createTask, isLocalPreview, logAutoActivity, persistLocal, showToast],
@@ -1336,7 +1590,7 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
   // ---------------- FINANCE: TRANSACTIONS & SUBSCRIPTIONS ----------------
 
   const createTransaction = useCallback<MeDataContextValue["createTransaction"]>(
-    async (input) => {
+    async (input, options) => {
       const amount = roundMoney(Number(input.amount));
       if (!Number.isFinite(amount) || amount <= 0) {
         showToast("Introduce un importe válido mayor que 0.", "error");
@@ -1365,16 +1619,18 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
           persistLocal({ transactions: next });
           return next;
         });
-        showToast(
-          input.type === "income" ? "Ingreso registrado." : "Gasto registrado.",
-          "success",
-        );
+        if (!options?.silent) {
+          showToast(
+            input.type === "income" ? "Ingreso registrado." : "Gasto registrado.",
+            "success",
+          );
+        }
         return item;
       }
-      if (!supabase || !user) return null;
+      if (!supabase || !userId) return null;
       const { data, error } = await supabase
         .from("transactions")
-        .insert({ ...base, user_id: user.id })
+        .insert({ ...base, user_id: userId })
         .select()
         .single();
       if (error) {
@@ -1387,13 +1643,15 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
           b.transaction_date.localeCompare(a.transaction_date),
         ),
       );
-      showToast(
-        input.type === "income" ? "Ingreso registrado." : "Gasto registrado.",
-        "success",
-      );
+      if (!options?.silent) {
+        showToast(
+          input.type === "income" ? "Ingreso registrado." : "Gasto registrado.",
+          "success",
+        );
+      }
       return created;
     },
-    [isLocalPreview, persistLocal, showToast, user],
+    [isLocalPreview, persistLocal, showToast, userId],
   );
 
   const updateTransaction = useCallback<MeDataContextValue["updateTransaction"]>(
@@ -1402,6 +1660,10 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
         ...patch,
         ...(patch.amount !== undefined ? { amount: roundMoney(Number(patch.amount)) } : {}),
       };
+      if (cleanPatch.amount !== undefined && (!Number.isFinite(cleanPatch.amount) || cleanPatch.amount <= 0)) {
+        showToast("Introduce un importe válido mayor que 0.", "error");
+        return false;
+      }
       if (isLocalPreview) {
         setTransactions((prev) => {
           const next = prev
@@ -1415,9 +1677,9 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
           return next;
         });
         showToast("Movimiento actualizado.", "success");
-        return;
+        return true;
       }
-      if (!supabase) return;
+      if (!supabase) return false;
       const { data, error } = await supabase
         .from("transactions")
         .update(cleanPatch)
@@ -1426,7 +1688,7 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
         .single();
       if (error) {
         showToast("No se pudo actualizar el movimiento.", "error");
-        return;
+        return false;
       }
       const updated = { ...(data as Transaction), amount: Number(data.amount) };
       setTransactions((prev) =>
@@ -1435,6 +1697,7 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
           .sort((a, b) => b.transaction_date.localeCompare(a.transaction_date)),
       );
       showToast("Movimiento actualizado.", "success");
+      return true;
     },
     [isLocalPreview, persistLocal, showToast],
   );
@@ -1496,10 +1759,10 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
         showToast("Suscripción añadida.", "success");
         return item;
       }
-      if (!supabase || !user) return null;
+      if (!supabase || !userId) return null;
       const { data, error } = await supabase
         .from("subscriptions")
-        .insert({ ...base, user_id: user.id })
+        .insert({ ...base, user_id: userId })
         .select()
         .single();
       if (error) {
@@ -1515,15 +1778,19 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
       showToast("Suscripción añadida.", "success");
       return created;
     },
-    [isLocalPreview, persistLocal, showToast, user],
+    [isLocalPreview, persistLocal, showToast, userId],
   );
 
   const updateSubscription = useCallback<MeDataContextValue["updateSubscription"]>(
-    async (id, patch) => {
+    async (id, patch, options) => {
       const cleanPatch = {
         ...patch,
         ...(patch.price !== undefined ? { price: roundMoney(Number(patch.price)) } : {}),
       };
+      if (cleanPatch.price !== undefined && (!Number.isFinite(cleanPatch.price) || cleanPatch.price <= 0)) {
+        showToast("Introduce un precio válido mayor que 0.", "error");
+        return false;
+      }
       if (isLocalPreview) {
         setSubscriptions((prev) => {
           const next = prev
@@ -1536,10 +1803,10 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
           persistLocal({ subscriptions: next });
           return next;
         });
-        showToast("Suscripción actualizada.", "success");
-        return;
+        if (!options?.silent) showToast("Suscripción actualizada.", "success");
+        return true;
       }
-      if (!supabase) return;
+      if (!supabase) return false;
       const { data, error } = await supabase
         .from("subscriptions")
         .update(cleanPatch)
@@ -1548,7 +1815,7 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
         .single();
       if (error) {
         showToast("No se pudo actualizar la suscripción.", "error");
-        return;
+        return false;
       }
       const updated = { ...(data as Subscription), price: Number(data.price) };
       setSubscriptions((prev) =>
@@ -1556,7 +1823,8 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
           .map((s) => (s.id === id ? updated : s))
           .sort((a, b) => a.next_renewal_date.localeCompare(b.next_renewal_date)),
       );
-      showToast("Suscripción actualizada.", "success");
+      if (!options?.silent) showToast("Suscripción actualizada.", "success");
+      return true;
     },
     [isLocalPreview, persistLocal, showToast],
   );
@@ -1594,10 +1862,11 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
 
       let attachmentPath: string | null = input.attachment_path ?? null;
       let attachmentName: string | null = input.attachment_name ?? null;
+      let uploadedPath: string | null = null;
 
-      if (file && supabase && user && !isLocalPreview) {
+      if (file && supabase && userId && !isLocalPreview) {
         const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
-        const path = `${user.id}/${Date.now()}_${safeName}`;
+        const path = `${userId}/${Date.now()}_${safeName}`;
         const { error: uploadErr } = await supabase.storage
           .from("me-attachments")
           .upload(path, file, { upsert: false });
@@ -1606,6 +1875,7 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
         } else {
           attachmentPath = path;
           attachmentName = file.name;
+          uploadedPath = path;
         }
       }
 
@@ -1640,13 +1910,17 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
         return item;
       }
 
-      if (!supabase || !user) return null;
+      if (!supabase || !userId) return null;
       const { data, error } = await supabase
         .from("activity_entries")
-        .insert({ ...base, user_id: user.id })
+        .insert({ ...base, user_id: userId })
         .select()
         .single();
       if (error) {
+        // Clean up orphaned storage object if DB insert failed
+        if (uploadedPath) {
+          await supabase.storage.from("me-attachments").remove([uploadedPath]);
+        }
         showToast("No se pudo guardar el registro.", "error");
         return null;
       }
@@ -1655,7 +1929,7 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
       showToast("Registro guardado en Actividad.", "success");
       return created;
     },
-    [currentUserId, isLocalPreview, persistLocal, showToast, user],
+    [currentUserId, isLocalPreview, persistLocal, showToast, userId],
   );
 
   const updateActivity = useCallback<MeDataContextValue["updateActivity"]>(
@@ -1669,9 +1943,9 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
           return next;
         });
         showToast("Actividad actualizada.", "success");
-        return;
+        return true;
       }
-      if (!supabase) return;
+      if (!supabase) return false;
       const { data, error } = await supabase
         .from("activity_entries")
         .update(patch)
@@ -1680,10 +1954,11 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
         .single();
       if (error) {
         showToast("No se pudo actualizar el registro.", "error");
-        return;
+        return false;
       }
       setActivities((prev) => prev.map((a) => (a.id === id ? (data as ActivityEntry) : a)));
       showToast("Actividad actualizada.", "success");
+      return true;
     },
     [isLocalPreview, persistLocal, showToast],
   );
@@ -1701,13 +1976,14 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
         return;
       }
       if (!supabase) return;
-      if (target?.attachment_path) {
-        await supabase.storage.from("me-attachments").remove([target.attachment_path]);
-      }
+      // Delete DB row FIRST so Storage object is never destroyed if DB deletion fails
       const { error } = await supabase.from("activity_entries").delete().eq("id", id);
       if (error) {
         showToast("No se pudo eliminar el registro.", "error");
         return;
+      }
+      if (target?.attachment_path) {
+        await supabase.storage.from("me-attachments").remove([target.attachment_path]);
       }
       setActivities((prev) => prev.filter((a) => a.id !== id));
       showToast("Registro eliminado.", "info");
@@ -1719,26 +1995,131 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
     if (!supabase || !path) return null;
     const { data, error } = await supabase.storage
       .from("me-attachments")
-      .createSignedUrl(path, 3600);
+      .createSignedUrl(path, 300);
     if (error || !data?.signedUrl) return null;
     return data.signedUrl;
   }, []);
+
+  const recordSubscriptionPayment = useCallback(
+    async (sub: Subscription) => {
+      if (inFlightSubPaymentRef.current.has(sub.id)) return;
+      inFlightSubPaymentRef.current.add(sub.id);
+      try {
+        const periodicityMap: Record<
+          Subscription["billing_frequency"],
+          Transaction["periodicity"]
+        > = {
+          semanal: "semanal",
+          mensual: "mensual",
+          trimestral: "trimestral",
+          anual: "anual",
+          personalizada: "mensual",
+        };
+
+        const created = await createTransaction(
+          {
+            type: "expense",
+            amount: sub.price,
+            currency: sub.currency,
+            description: `Suscripción: ${sub.name}`,
+            category: sub.category || "Suscripciones",
+            transaction_date: getTodayIso(),
+            periodicity: periodicityMap[sub.billing_frequency],
+            notes: `Cobro registrado desde suscripción (${sub.billing_frequency}).`,
+          },
+          { silent: true },
+        );
+
+        if (!created) return;
+
+        const nextRenewal = advanceSubscriptionRenewalDate(sub);
+        await updateSubscription(
+          sub.id,
+          { next_renewal_date: nextRenewal },
+          { silent: true },
+        );
+        showToast(
+          `Pago registrado · Próxima renovación: ${nextRenewal}`,
+          "success",
+        );
+      } finally {
+        inFlightSubPaymentRef.current.delete(sub.id);
+      }
+    },
+    [createTransaction, showToast, updateSubscription],
+  );
+
+  const exportUserDataJson = useCallback(() => {
+    const payload = {
+      exported_at: new Date().toISOString(),
+      app: "ME",
+      profile: profile
+        ? {
+            display_name: profile.display_name,
+            preferred_currency: profile.preferred_currency,
+            theme_preference: profile.theme_preference,
+            dashboard_config: profile.dashboard_config,
+          }
+        : null,
+      ideas,
+      projects,
+      goals,
+      goal_projects: goalProjects,
+      milestones,
+      tasks,
+      transactions,
+      subscriptions,
+      activities,
+      categories,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `ME-backup-${getTodayIso()}.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    // Delay revocation for iOS Safari / WebKit blob download handoff
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast("Copia de seguridad JSON descargada.", "success");
+  }, [
+    activities,
+    categories,
+    goalProjects,
+    goals,
+    ideas,
+    milestones,
+    profile,
+    projects,
+    showToast,
+    subscriptions,
+    tasks,
+    transactions,
+  ]);
 
   const value = useMemo<MeDataContextValue>(
     () => ({
       isCloudConfigured: isSupabaseConfigured,
       isLocalPreview,
+      isAuthorized,
+      authGateStatus,
       authLoading,
       dataLoading,
       isOnline,
       session,
       user,
+      verifyAccessKey,
+      authorizeAccount,
       signIn,
       signUp,
       signOut,
       enterLocalPreview,
       exitLocalPreview,
       refreshAll,
+      exportUserDataJson,
       profile,
       categories,
       ideas,
@@ -1778,6 +2159,7 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
       createSubscription,
       updateSubscription,
       deleteSubscription,
+      recordSubscriptionPayment,
       createActivity,
       updateActivity,
       deleteActivity,
@@ -1785,7 +2167,9 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
     }),
     [
       activities,
+      authGateStatus,
       authLoading,
+      authorizeAccount,
       categories,
       convertIdeaToProject,
       createActivity,
@@ -1809,15 +2193,18 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
       deleteTransaction,
       enterLocalPreview,
       exitLocalPreview,
+      exportUserDataJson,
       getAttachmentUrl,
       goalProjects,
       goals,
       ideas,
+      isAuthorized,
       isLocalPreview,
       isOnline,
       milestones,
       profile,
       projects,
+      recordSubscriptionPayment,
       refreshAll,
       session,
       signIn,
@@ -1839,6 +2226,7 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
       updateTask,
       updateTransaction,
       user,
+      verifyAccessKey,
     ],
   );
 

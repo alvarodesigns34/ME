@@ -58,6 +58,10 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       const next = resolveTheme(preference);
       setResolvedTheme(next);
       document.documentElement.dataset.theme = next;
+      const color = next === "dark" ? "#05070c" : "#eef2f8";
+      document
+        .querySelectorAll('meta[name="theme-color"]')
+        .forEach((el) => el.setAttribute("content", color));
     };
 
     apply();
