@@ -563,10 +563,15 @@ export function MeDataProvider({ children }: { children: ReactNode }) {
       accessKey?: string,
     ) => {
       if (!supabase) return { error: "Supabase no está configurado." };
+      const emailRedirectTo =
+        typeof window !== "undefined"
+          ? new URL(import.meta.env.BASE_URL, window.location.origin).toString()
+          : undefined;
       const { data, error } = await supabase.auth.signUp({
         email,
         password,
         options: {
+          emailRedirectTo,
           data: { display_name: displayName.trim() },
         },
       });
