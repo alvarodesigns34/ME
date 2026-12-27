@@ -98,12 +98,9 @@ export function GoalsSection({ onOpenProject }: GoalsSectionProps) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
       <header className="me-page-header" style={{ marginBottom: 0 }}>
-        <div>
-          <p className="me-eyebrow">Horizonte a medio y largo plazo</p>
-          <h1 className="me-title">Objetivos</h1>
-        </div>
+        <h1 className="me-title">Objetivos</h1>
         <button type="button" className="me-btn me-btn-primary me-btn-sm" onClick={openCreate}>
-          <Plus size={15} /> Nuevo objetivo
+          <Plus size={15} /> Nuevo
         </button>
       </header>
 

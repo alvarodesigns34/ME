@@ -7,6 +7,7 @@ import {
   Lightbulb,
   Plus,
   Search,
+  SlidersHorizontal,
   Tag,
   Trash2,
 } from "lucide-react";
@@ -49,11 +50,12 @@ export function IdeasView({ onOpenProject }: IdeasViewProps) {
   const [quickTitle, setQuickTitle] = useState("");
   const [quickBusy, setQuickBusy] = useState(false);
 
-  // Filters
+  // Filters (progressive disclosure keeps the screen calm)
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<IdeaStatus | "todas">("todas");
   const [priorityFilter, setPriorityFilter] = useState<Priority | "todas">("todas");
   const [showArchived, setShowArchived] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
 
   // Modal editor state
   const [modalOpen, setModalOpen] = useState(false);
@@ -69,6 +71,9 @@ export function IdeasView({ onOpenProject }: IdeasViewProps) {
   const [deleteTarget, setDeleteTarget] = useState<Idea | null>(null);
   const [convertTarget, setConvertTarget] = useState<Idea | null>(null);
   const [converting, setConverting] = useState(false);
+
+  const activeFilterCount =
+    (statusFilter !== "todas" ? 1 : 0) + (priorityFilter !== "todas" ? 1 : 0);
 
   const availableCategories = useMemo(() => {
     const custom = categories
@@ -176,112 +181,143 @@ export function IdeasView({ onOpenProject }: IdeasViewProps) {
   return (
     <div className="me-view-enter" style={{ display: "flex", flexDirection: "column", gap: 18 }}>
       <header className="me-page-header" style={{ marginBottom: 0 }}>
-        <div>
-          <p className="me-eyebrow">Laboratorio personal</p>
-          <h1 className="me-title">Ideas</h1>
-        </div>
-        <div style={{ display: "flex", gap: 8 }}>
+        <h1 className="me-title">{showArchived ? "Archivadas" : "Ideas"}</h1>
+        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
           <button
             type="button"
-            className="me-btn me-btn-glass me-btn-sm"
+            className="me-icon-btn"
             onClick={() => setShowArchived((v) => !v)}
+            aria-label={showArchived ? "Ver ideas activas" : "Ver archivadas"}
+            title={showArchived ? "Ver ideas activas" : "Ver archivadas"}
           >
-            {showArchived ? <ArchiveRestore size={14} /> : <Archive size={14} />}
-            {showArchived ? "Ver activas" : "Archivadas"}
+            {showArchived ? <ArchiveRestore size={16} /> : <Archive size={16} />}
           </button>
           <button type="button" className="me-btn me-btn-primary me-btn-sm" onClick={openCreateModal}>
-            <Plus size={15} /> Detallada
+            <Plus size={15} /> Nueva
           </button>
         </div>
       </header>
 
       {/* Ultra-Fast Idea Capture */}
-      <form
-        onSubmit={handleQuickCapture}
-        className="glass-surface"
-        style={{
-          padding: 10,
-          display: "flex",
-          alignItems: "center",
-          gap: 10,
-          borderRadius: "var(--radius-pill)",
-        }}
-      >
-        <Lightbulb
-          size={18}
-          style={{ color: "var(--warning)", marginLeft: 8, flexShrink: 0 }}
-        />
-        <input
-          type="text"
-          value={quickTitle}
-          onChange={(e) => setQuickTitle(e.target.value)}
-          placeholder="Captura una idea al instante y pulsa Intro…"
+      {!showArchived && (
+        <form
+          onSubmit={handleQuickCapture}
+          className="glass-surface"
           style={{
-            flex: 1,
-            minWidth: 0,
-            border: "none",
-            background: "transparent",
-            outline: "none",
-            fontSize: "1rem",
+            padding: 8,
+            display: "flex",
+            alignItems: "center",
+            gap: 10,
+            borderRadius: "var(--radius-pill)",
           }}
-        />
-        <button
-          type="submit"
-          className="me-btn me-btn-primary me-btn-sm"
-          disabled={!quickTitle.trim() || quickBusy}
         >
-          Guardar
-        </button>
-      </form>
+          <Lightbulb
+            size={18}
+            style={{ color: "var(--warning)", marginLeft: 10, flexShrink: 0 }}
+          />
+          <input
+            type="text"
+            value={quickTitle}
+            onChange={(e) => setQuickTitle(e.target.value)}
+            placeholder="Anota una idea rápida…"
+            style={{
+              flex: 1,
+              minWidth: 0,
+              border: "none",
+              background: "transparent",
+              outline: "none",
+              fontSize: "1rem",
+            }}
+          />
+          <button
+            type="submit"
+            className="me-btn me-btn-primary me-btn-sm"
+            disabled={!quickTitle.trim() || quickBusy}
+          >
+            Guardar
+          </button>
+        </form>
+      )}
 
-      {/* Search & Filters */}
+      {/* Calm Search + Collapsible Filters */}
       <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-        <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-          <div className="me-search-bar" style={{ flex: "1 1 240px" }}>
+        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <div className="me-search-bar" style={{ flex: 1 }}>
             <Search size={16} style={{ color: "var(--ink-tertiary)" }} />
             <input
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Buscar por título, categoría o etiqueta…"
+              placeholder="Buscar ideas…"
             />
           </div>
-          <select
-            className="me-select"
-            aria-label="Filtrar por prioridad"
-            value={priorityFilter}
-            onChange={(e) => setPriorityFilter(e.target.value as Priority | "todas")}
-            style={{ width: "auto", minWidth: 150, borderRadius: "var(--radius-pill)" }}
-          >
-            <option value="todas">Todas las prioridades</option>
-            <option value="urgente">Urgente</option>
-            <option value="alta">Alta</option>
-            <option value="media">Media</option>
-            <option value="baja">Baja</option>
-          </select>
-        </div>
-
-        <div className="me-chips">
           <button
             type="button"
-            className="me-chip"
-            data-active={statusFilter === "todas"}
-            onClick={() => setStatusFilter("todas")}
+            className="me-btn me-btn-glass me-btn-sm"
+            onClick={() => setFiltersOpen((v) => !v)}
+            aria-expanded={filtersOpen}
+            style={{
+              color: activeFilterCount > 0 ? "var(--accent)" : undefined,
+              borderColor: activeFilterCount > 0 ? "var(--accent-ring)" : undefined,
+            }}
           >
-            Todas ({ideas.filter((i) => i.is_archived === showArchived).length})
+            <SlidersHorizontal size={14} />
+            Filtros{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}
           </button>
-          {ALL_STATUSES.map((st) => (
-            <button
-              key={st}
-              type="button"
-              className="me-chip"
-              data-active={statusFilter === st}
-              onClick={() => setStatusFilter(st)}
-            >
-              {IDEA_STATUS_LABELS[st]}
-            </button>
-          ))}
         </div>
+
+        {(filtersOpen || activeFilterCount > 0) && (
+          <div className="glass-subtle" style={{ padding: 12, display: "flex", flexDirection: "column", gap: 10 }}>
+            <div className="me-chips">
+              <button
+                type="button"
+                className="me-chip"
+                data-active={statusFilter === "todas"}
+                onClick={() => setStatusFilter("todas")}
+              >
+                Todas ({ideas.filter((i) => i.is_archived === showArchived).length})
+              </button>
+              {ALL_STATUSES.map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  className="me-chip"
+                  data-active={statusFilter === st}
+                  onClick={() => setStatusFilter(st)}
+                >
+                  {IDEA_STATUS_LABELS[st]}
+                </button>
+              ))}
+            </div>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+              <select
+                className="me-select"
+                aria-label="Filtrar por prioridad"
+                value={priorityFilter}
+                onChange={(e) => setPriorityFilter(e.target.value as Priority | "todas")}
+                style={{ width: "auto", minWidth: 170, borderRadius: "var(--radius-pill)" }}
+              >
+                <option value="todas">Cualquier prioridad</option>
+                <option value="urgente">Urgente</option>
+                <option value="alta">Alta</option>
+                <option value="media">Media</option>
+                <option value="baja">Baja</option>
+              </select>
+              {activeFilterCount > 0 && (
+                <button
+                  type="button"
+                  className="me-btn me-btn-ghost me-btn-sm"
+                  onClick={() => {
+                    setStatusFilter("todas");
+                    setPriorityFilter("todas");
+                  }}
+                >
+                  Limpiar filtros
+                </button>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Ideas Grid */}
@@ -289,11 +325,11 @@ export function IdeasView({ onOpenProject }: IdeasViewProps) {
         <EmptyState
           icon={<Lightbulb size={22} />}
           title={showArchived ? "No hay ideas archivadas" : "Aún no hay ideas aquí"}
-          description="Usa la barra superior para capturar cualquier pensamiento en segundos, o crea una ficha completa con etiquetas y prioridad."
+          description="Captura cualquier pensamiento arriba en un segundo o pulsa Nueva para añadir etiquetas y detalles."
           action={
             !showArchived && (
               <button type="button" className="me-btn me-btn-primary" onClick={openCreateModal}>
-                <Plus size={15} /> Crear primera idea
+                <Plus size={15} /> Crear idea
               </button>
             )
           }
@@ -306,7 +342,7 @@ export function IdeasView({ onOpenProject }: IdeasViewProps) {
               className="glass-surface glass-surface-interactive me-card"
               style={{ display: "flex", flexDirection: "column", gap: 12 }}
             >
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
                 <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                   <span
                     className={`me-badge ${
@@ -321,22 +357,31 @@ export function IdeasView({ onOpenProject }: IdeasViewProps) {
                   >
                     {IDEA_STATUS_LABELS[idea.status]}
                   </span>
-                  <span
-                    className={`me-badge ${
-                      idea.priority === "urgente"
-                        ? "me-badge-danger"
-                        : idea.priority === "alta"
-                          ? "me-badge-warning"
-                          : ""
-                    }`}
-                  >
-                    {PRIORITY_LABELS[idea.priority]}
-                  </span>
+                  {(idea.priority === "urgente" || idea.priority === "alta") && (
+                    <span
+                      className={`me-badge ${
+                        idea.priority === "urgente" ? "me-badge-danger" : "me-badge-warning"
+                      }`}
+                    >
+                      {PRIORITY_LABELS[idea.priority]}
+                    </span>
+                  )}
                 </div>
                 <span className="me-card-meta tabular">{formatHumanDate(idea.idea_date)}</span>
               </div>
 
-              <div>
+              <div
+                role="button"
+                tabIndex={0}
+                onClick={() => openEditModal(idea)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    openEditModal(idea);
+                  }
+                }}
+                style={{ cursor: "pointer" }}
+              >
                 <h3 style={{ margin: "0 0 6px", fontSize: "var(--text-md)", letterSpacing: "-0.015em" }}>
                   {idea.title}
                 </h3>
@@ -358,8 +403,8 @@ export function IdeasView({ onOpenProject }: IdeasViewProps) {
               </div>
 
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
-                <span className="me-badge">{idea.category}</span>
-                {idea.tags.map((tag) => (
+                <span className="me-card-meta">{idea.category}</span>
+                {idea.tags.slice(0, 3).map((tag) => (
                   <span key={tag} className="me-badge" style={{ fontWeight: 500 }}>
                     <Tag size={10} /> {tag}
                   </span>

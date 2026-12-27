@@ -263,11 +263,11 @@ export const DEFAULT_DASHBOARD_CONFIG: DashboardConfig = {
   modules: [
     { id: "priorities", visible: true, order: 0 },
     { id: "finance", visible: true, order: 1 },
-    { id: "tasks", visible: true, order: 2 },
-    { id: "projects", visible: true, order: 3 },
-    { id: "subscriptions", visible: true, order: 4 },
-    { id: "goals", visible: true, order: 5 },
-    { id: "ideas", visible: true, order: 6 },
-    { id: "activity", visible: true, order: 7 },
+    { id: "projects", visible: true, order: 2 },
+    { id: "subscriptions", visible: true, order: 3 },
+    { id: "tasks", visible: false, order: 4 },
+    { id: "goals", visible: false, order: 5 },
+    { id: "ideas", visible: false, order: 6 },
+    { id: "activity", visible: false, order: 7 },
   ],
 };

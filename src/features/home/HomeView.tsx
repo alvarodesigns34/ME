@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type FormEvent } from "react";
 import {
   Activity,
   ArrowDown,
@@ -11,11 +11,13 @@ import {
   EyeOff,
   FolderKanban,
   Lightbulb,
+  Plus,
   SlidersHorizontal,
   Target,
   Wallet,
 } from "lucide-react";
 import { useMeData } from "../../context/MeDataContext";
+import { useToast } from "../../context/ToastContext";
 import {
   computeMonthlyFinance,
   computeSubscriptionSummary,
@@ -27,12 +29,15 @@ import {
   getGreeting,
   getMonthKey,
   getTodayIso,
+  parseDecimalInput,
   pluralize,
 } from "../../lib/format";
 import { computeGoalProgress, computeProjectProgress } from "../../lib/progress";
 import {
   ACTIVITY_TYPE_LABELS,
   DASHBOARD_MODULE_LABELS,
+  DEFAULT_EXPENSE_CATEGORIES,
+  DEFAULT_INCOME_CATEGORIES,
   IDEA_STATUS_LABELS,
 } from "../../lib/labels";
 import { triggerHaptic } from "../../lib/haptics";
@@ -42,11 +47,21 @@ import {
   type DashboardModuleConfig,
   type DashboardModuleId,
   type NavSection,
+  type TransactionType,
 } from "../../types/domain";
 
 interface HomeViewProps {
   onNavigate: (section: NavSection, subTab?: string, projectId?: string) => void;
 }
+
+type QuickCaptureKind = "idea" | "task" | "transaction" | "note" | null;
+
+const ESSENTIAL_IDS = new Set<DashboardModuleId>([
+  "priorities",
+  "finance",
+  "projects",
+  "subscriptions",
+]);
 
 export function HomeView({ onNavigate }: HomeViewProps) {
   const {
@@ -62,9 +77,25 @@ export function HomeView({ onNavigate }: HomeViewProps) {
     activities,
     toggleTaskComplete,
     updateDashboardConfig,
+    createIdea,
+    createTask,
+    createTransaction,
+    createActivity,
   } = useMeData();
+  const { showToast } = useToast();
 
   const [customizeOpen, setCustomizeOpen] = useState(false);
+
+  // In-place Quick Capture Sheet state (1-tap capture without leaving Inicio)
+  const [quickKind, setQuickKind] = useState<QuickCaptureKind>(null);
+  const [quickSaving, setQuickSaving] = useState(false);
+  const [qTitle, setQTitle] = useState("");
+  const [qNote, setQNote] = useState("");
+  const [qDueDate, setQDueDate] = useState("");
+  const [qTodayPriority, setQTodayPriority] = useState(true);
+  const [qTxType, setQTxType] = useState<TransactionType>("expense");
+  const [qAmount, setQAmount] = useState("");
+  const [qCategory, setQCategory] = useState("Alimentación");
 
   const todayIso = getTodayIso();
   const monthKey = getMonthKey();
@@ -84,6 +115,16 @@ export function HomeView({ onNavigate }: HomeViewProps) {
   const openCustomizer = () => {
     setDraftModules(modules);
     setCustomizeOpen(true);
+  };
+
+  const applyPreset = (preset: "essential" | "full") => {
+    setDraftModules((prev) =>
+      prev.map((m) => ({
+        ...m,
+        visible: preset === "full" ? true : ESSENTIAL_IDS.has(m.id),
+      })),
+    );
+    triggerHaptic("light");
   };
 
   const moveModule = (index: number, delta: -1 | 1) => {
@@ -106,6 +147,72 @@ export function HomeView({ onNavigate }: HomeViewProps) {
   const saveDashboardLayout = async () => {
     const ok = await updateDashboardConfig({ modules: draftModules });
     if (ok) setCustomizeOpen(false);
+  };
+
+  const openQuickCapture = (kind: Exclude<QuickCaptureKind, null>) => {
+    triggerHaptic("light");
+    setQTitle("");
+    setQNote("");
+    setQDueDate(kind === "task" ? getTodayIso() : "");
+    setQTodayPriority(true);
+    setQTxType("expense");
+    setQAmount("");
+    setQCategory("Alimentación");
+    setQuickKind(kind);
+  };
+
+  const handleQuickSave = async (e: FormEvent) => {
+    e.preventDefault();
+    if (quickSaving || !quickKind) return;
+
+    setQuickSaving(true);
+    try {
+      if (quickKind === "idea") {
+        if (!qTitle.trim()) return;
+        const created = await createIdea({
+          title: qTitle.trim(),
+          description: qNote.trim(),
+        });
+        if (created) setQuickKind(null);
+      } else if (quickKind === "task") {
+        if (!qTitle.trim()) return;
+        const created = await createTask({
+          title: qTitle.trim(),
+          due_date: qDueDate || null,
+          is_today_priority: qTodayPriority,
+        });
+        if (created) setQuickKind(null);
+      } else if (quickKind === "transaction") {
+        const amount = parseDecimalInput(qAmount);
+        if (!Number.isFinite(amount) || amount <= 0) {
+          showToast("Introduce una cantidad válida (ej. 12,50).", "error");
+          return;
+        }
+        if (!qTitle.trim()) return;
+        const created = await createTransaction({
+          type: qTxType,
+          amount,
+          currency,
+          description: qTitle.trim(),
+          category: qCategory,
+          transaction_date: getTodayIso(),
+          periodicity: "unico",
+          notes: qNote.trim(),
+        });
+        if (created) setQuickKind(null);
+      } else if (quickKind === "note") {
+        if (!qTitle.trim()) return;
+        const created = await createActivity({
+          entry_type: "nota_diaria",
+          title: qTitle.trim(),
+          content: qNote.trim(),
+          entry_date: getTodayIso(),
+        });
+        if (created) setQuickKind(null);
+      }
+    } finally {
+      setQuickSaving(false);
+    }
   };
 
   // Real computed metrics
@@ -170,21 +277,30 @@ export function HomeView({ onNavigate }: HomeViewProps) {
           <section key={id} className="glass-surface me-card">
             <div className="me-card-header">
               <h2 className="me-card-title">
-                <CheckSquare size={18} style={{ color: "var(--accent)" }} />
-                Prioridades del día
+                <CheckSquare size={17} style={{ color: "var(--accent)" }} />
+                Hoy
               </h2>
               <button
                 type="button"
                 className="me-btn me-btn-ghost me-btn-sm"
                 onClick={() => onNavigate("proyectos", "tareas")}
               >
-                Ver Hoy <ArrowUpRight size={14} />
+                Ver todo <ArrowUpRight size={14} />
               </button>
             </div>
             {priorityTasks.length === 0 ? (
-              <p style={{ margin: 0, fontSize: "var(--text-sm)", color: "var(--ink-secondary)" }}>
-                Sin prioridades urgentes pendientes para hoy.
-              </p>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+                <p style={{ margin: 0, fontSize: "var(--text-sm)", color: "var(--ink-secondary)" }}>
+                  Día despejado.
+                </p>
+                <button
+                  type="button"
+                  className="me-btn me-btn-glass me-btn-sm"
+                  onClick={() => openQuickCapture("task")}
+                >
+                  <Plus size={13} /> Tarea
+                </button>
+              </div>
             ) : (
               <div className="me-list">
                 {priorityTasks.map((task) => (
@@ -211,23 +327,26 @@ export function HomeView({ onNavigate }: HomeViewProps) {
                         >
                           {task.title}
                         </div>
-                        <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-tertiary)" }}>
-                          {task.category}
-                          {task.due_date ? ` · ${formatHumanDate(task.due_date)}` : ""}
-                        </div>
+                        {task.due_date && (
+                          <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-tertiary)" }}>
+                            {formatHumanDate(task.due_date)}
+                          </div>
+                        )}
                       </div>
                     </div>
-                    <span
-                      className={`me-badge ${
-                        task.priority === "urgente"
-                          ? "me-badge-danger"
-                          : task.priority === "alta"
-                            ? "me-badge-warning"
-                            : "me-badge-accent"
-                      }`}
-                    >
-                      {task.priority}
-                    </span>
+                    {task.priority !== "media" && (
+                      <span
+                        className={`me-badge ${
+                          task.priority === "urgente"
+                            ? "me-badge-danger"
+                            : task.priority === "alta"
+                              ? "me-badge-warning"
+                              : ""
+                        }`}
+                      >
+                        {task.priority}
+                      </span>
+                    )}
                   </div>
                 ))}
               </div>
@@ -240,7 +359,7 @@ export function HomeView({ onNavigate }: HomeViewProps) {
           <section key={id} className="glass-surface me-card">
             <div className="me-card-header">
               <h2 className="me-card-title">
-                <Wallet size={18} style={{ color: "var(--positive)" }} />
+                <Wallet size={17} style={{ color: "var(--positive)" }} />
                 Balance mensual
               </h2>
               <button
@@ -253,11 +372,11 @@ export function HomeView({ onNavigate }: HomeViewProps) {
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
               <div>
-                <div className="me-kpi-label">Balance neto real del mes</div>
+                <div className="me-kpi-label">Balance real del mes</div>
                 <div
                   className="me-kpi-value tabular"
                   style={{
-                    fontSize: "1.8rem",
+                    fontSize: "1.85rem",
                     color:
                       monthFinance.netBalance < 0
                         ? "var(--danger)"
@@ -277,19 +396,19 @@ export function HomeView({ onNavigate }: HomeViewProps) {
                 }}
               >
                 <div>
-                  <div className="me-kpi-label" style={{ marginBottom: 3 }}>Ingresos reales</div>
+                  <div className="me-kpi-label" style={{ marginBottom: 3 }}>Ingresos</div>
                   <div
                     className="tabular"
-                    style={{ fontWeight: 700, fontSize: "1.1rem", color: "var(--positive)" }}
+                    style={{ fontWeight: 700, fontSize: "1.08rem", color: "var(--positive)" }}
                   >
                     {formatCurrency(monthFinance.realIncome, currency)}
                   </div>
                 </div>
                 <div style={{ borderLeft: "0.5px solid var(--divider)", paddingLeft: 14 }}>
-                  <div className="me-kpi-label" style={{ marginBottom: 3 }}>Gastos reales</div>
+                  <div className="me-kpi-label" style={{ marginBottom: 3 }}>Gastos</div>
                   <div
                     className="tabular"
-                    style={{ fontWeight: 700, fontSize: "1.1rem", color: "var(--danger)" }}
+                    style={{ fontWeight: 700, fontSize: "1.08rem", color: "var(--danger)" }}
                   >
                     {formatCurrency(monthFinance.realExpenses, currency)}
                   </div>
@@ -302,11 +421,11 @@ export function HomeView({ onNavigate }: HomeViewProps) {
                   alignItems: "center",
                   fontSize: "var(--text-xs)",
                   color: "var(--ink-secondary)",
-                  paddingTop: 4,
-                  borderTop: "1px solid var(--divider)",
+                  paddingTop: 8,
+                  borderTop: "0.5px solid var(--divider)",
                 }}
               >
-                <span>Suscripciones activas (normalizado/mes)</span>
+                <span>Suscripciones (equiv./mes)</span>
                 <strong className="tabular" style={{ color: "var(--ink-primary)" }}>
                   {formatCurrency(subSummary.monthlyNormalizedTotal, currency)}
                 </strong>
@@ -320,7 +439,7 @@ export function HomeView({ onNavigate }: HomeViewProps) {
           <section key={id} className="glass-surface me-card">
             <div className="me-card-header">
               <h2 className="me-card-title">
-                <CheckSquare size={18} style={{ color: "var(--ink-secondary)" }} />
+                <CheckSquare size={17} style={{ color: "var(--ink-secondary)" }} />
                 Tareas pendientes
               </h2>
               <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
@@ -380,7 +499,7 @@ export function HomeView({ onNavigate }: HomeViewProps) {
           <section key={id} className="glass-surface me-card">
             <div className="me-card-header">
               <h2 className="me-card-title">
-                <FolderKanban size={18} style={{ color: "var(--accent)" }} />
+                <FolderKanban size={17} style={{ color: "var(--accent)" }} />
                 Proyectos activos
               </h2>
               <button
@@ -392,9 +511,18 @@ export function HomeView({ onNavigate }: HomeViewProps) {
               </button>
             </div>
             {activeProjects.length === 0 ? (
-              <p style={{ margin: 0, fontSize: "var(--text-sm)", color: "var(--ink-secondary)" }}>
-                Aún no tienes proyectos activos. Convierte una idea o crea tu primer proyecto.
-              </p>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+                <p style={{ margin: 0, fontSize: "var(--text-sm)", color: "var(--ink-secondary)" }}>
+                  Sin proyectos activos.
+                </p>
+                <button
+                  type="button"
+                  className="me-btn me-btn-glass me-btn-sm"
+                  onClick={() => onNavigate("proyectos", "proyectos")}
+                >
+                  <Plus size={13} /> Crear
+                </button>
+              </div>
             ) : (
               <div className="me-list">
                 {activeProjects.map((project) => {
@@ -439,7 +567,7 @@ export function HomeView({ onNavigate }: HomeViewProps) {
           <section key={id} className="glass-surface me-card">
             <div className="me-card-header">
               <h2 className="me-card-title">
-                <CalendarClock size={18} style={{ color: "var(--warning)" }} />
+                <CalendarClock size={17} style={{ color: "var(--warning)" }} />
                 Próximas renovaciones
               </h2>
               <button
@@ -451,35 +579,44 @@ export function HomeView({ onNavigate }: HomeViewProps) {
               </button>
             </div>
             {renewalsToDisplay.length === 0 ? (
-              <p style={{ margin: 0, fontSize: "var(--text-sm)", color: "var(--ink-secondary)" }}>
-                Sin renovaciones previstas en los próximos 30 días.
-              </p>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+                <p style={{ margin: 0, fontSize: "var(--text-sm)", color: "var(--ink-secondary)" }}>
+                  Sin renovaciones en 30 días.
+                </p>
+                <button
+                  type="button"
+                  className="me-btn me-btn-glass me-btn-sm"
+                  onClick={() => onNavigate("finanzas", "suscripciones")}
+                >
+                  <Plus size={13} /> Suscripción
+                </button>
+              </div>
             ) : (
               <div className="me-list">
-                {renewalsToDisplay.map((sub) => (
-                  <div key={sub.id} className="me-row">
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontWeight: 600, fontSize: "var(--text-sm)" }}>
-                        {sub.name}
+                {renewalsToDisplay.map((sub) => {
+                  const isOverdue = sub.next_renewal_date < todayIso;
+                  return (
+                    <div key={sub.id} className="me-row">
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontWeight: 500, fontSize: "var(--text-base)" }}>
+                          {sub.name}
+                        </div>
+                        <div
+                          style={{
+                            fontSize: "var(--text-xs)",
+                            color: isOverdue ? "var(--danger)" : "var(--ink-tertiary)",
+                          }}
+                        >
+                          {isOverdue ? "Vencida · " : ""}
+                          {formatHumanDate(sub.next_renewal_date)}
+                        </div>
                       </div>
-                      <div
-                        style={{
-                          fontSize: "var(--text-xs)",
-                          color: sub.daysUntil < 0 ? "var(--danger)" : "var(--ink-tertiary)",
-                        }}
-                      >
-                        {sub.daysUntil < 0
-                          ? `Vencida hace ${pluralize(Math.abs(sub.daysUntil), "día", "días")} · ${formatHumanDate(sub.next_renewal_date)}`
-                          : sub.daysUntil === 0
-                            ? "Renueva hoy"
-                            : `En ${pluralize(sub.daysUntil, "día", "días")} · ${formatHumanDate(sub.next_renewal_date)}`}
-                      </div>
+                      <strong className="tabular" style={{ fontSize: "var(--text-sm)", flexShrink: 0 }}>
+                        {formatCurrency(sub.price, sub.currency)}
+                      </strong>
                     </div>
-                    <span className="tabular" style={{ fontWeight: 600, fontSize: "var(--text-sm)", flexShrink: 0 }}>
-                      {formatCurrency(sub.price, sub.currency)}
-                    </span>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </section>
@@ -490,7 +627,7 @@ export function HomeView({ onNavigate }: HomeViewProps) {
           <section key={id} className="glass-surface me-card">
             <div className="me-card-header">
               <h2 className="me-card-title">
-                <Target size={18} style={{ color: "var(--positive)" }} />
+                <Target size={17} style={{ color: "var(--positive)" }} />
                 Objetivos importantes
               </h2>
               <button
@@ -502,13 +639,22 @@ export function HomeView({ onNavigate }: HomeViewProps) {
               </button>
             </div>
             {activeGoals.length === 0 ? (
-              <p style={{ margin: 0, fontSize: "var(--text-sm)", color: "var(--ink-secondary)" }}>
-                Define objetivos a medio y largo plazo para conectar tus proyectos y hitos.
-              </p>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+                <p style={{ margin: 0, fontSize: "var(--text-sm)", color: "var(--ink-secondary)" }}>
+                  Sin objetivos activos.
+                </p>
+                <button
+                  type="button"
+                  className="me-btn me-btn-glass me-btn-sm"
+                  onClick={() => onNavigate("proyectos", "objetivos")}
+                >
+                  <Plus size={13} /> Objetivo
+                </button>
+              </div>
             ) : (
               <div className="me-list">
                 {activeGoals.map((goal) => {
-                  const prog = computeGoalProgress(
+                  const progress = computeGoalProgress(
                     goal,
                     milestones,
                     tasks,
@@ -516,30 +662,28 @@ export function HomeView({ onNavigate }: HomeViewProps) {
                     goalProjects,
                   );
                   return (
-                    <div
+                    <button
                       key={goal.id}
+                      type="button"
                       className="me-row"
-                      style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}
+                      onClick={() => onNavigate("proyectos", "objetivos")}
+                      style={{ width: "100%", textAlign: "left", flexDirection: "column", alignItems: "stretch", gap: 7 }}
                     >
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
-                        <span style={{ fontWeight: 600, fontSize: "var(--text-sm)", minWidth: 0 }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                        <span style={{ fontWeight: 500, fontSize: "var(--text-base)", minWidth: 0 }}>
                           {goal.title}
                         </span>
-                        <span
-                          className="me-badge me-badge-positive tabular"
-                          style={{ flexShrink: 0, alignSelf: "flex-start", lineHeight: 1.2 }}
-                        >
-                          {prog.percent}%
+                        <span className="me-badge me-badge-positive tabular" style={{ flexShrink: 0 }}>
+                          {progress.percent}%
                         </span>
                       </div>
                       <div className="me-progress-track">
                         <div
                           className="me-progress-fill"
-                          data-tone="positive"
-                          style={{ width: `${prog.percent}%` }}
+                          style={{ width: `${progress.percent}%`, background: "var(--positive)" }}
                         />
                       </div>
-                    </div>
+                    </button>
                   );
                 })}
               </div>
@@ -552,7 +696,7 @@ export function HomeView({ onNavigate }: HomeViewProps) {
           <section key={id} className="glass-surface me-card">
             <div className="me-card-header">
               <h2 className="me-card-title">
-                <Lightbulb size={18} style={{ color: "var(--warning)" }} />
+                <Lightbulb size={17} style={{ color: "var(--warning)" }} />
                 Ideas recientes
               </h2>
               <button
@@ -560,44 +704,53 @@ export function HomeView({ onNavigate }: HomeViewProps) {
                 className="me-btn me-btn-ghost me-btn-sm"
                 onClick={() => onNavigate("ideas")}
               >
-                Todas <ArrowUpRight size={14} />
+                Ideas <ArrowUpRight size={14} />
               </button>
             </div>
             {recentIdeas.length === 0 ? (
-              <p style={{ margin: 0, fontSize: "var(--text-sm)", color: "var(--ink-secondary)" }}>
-                Captura ideas al instante y conviértelas en proyectos cuando estén listas.
-              </p>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+                <p style={{ margin: 0, fontSize: "var(--text-sm)", color: "var(--ink-secondary)" }}>
+                  Sin ideas recientes.
+                </p>
+                <button
+                  type="button"
+                  className="me-btn me-btn-glass me-btn-sm"
+                  onClick={() => openQuickCapture("idea")}
+                >
+                  <Plus size={13} /> Idea
+                </button>
+              </div>
             ) : (
               <div className="me-list">
-                {recentIdeas.map((idea) => {
-                  const shortStatus =
-                    idea.status === "convertida"
-                      ? "En proyecto"
-                      : IDEA_STATUS_LABELS[idea.status];
-                  return (
-                    <div key={idea.id} className="me-row">
-                      <div style={{ minWidth: 0, flex: 1 }}>
-                        <div
-                          style={{
-                            fontWeight: 500,
-                            fontSize: "var(--text-sm)",
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            whiteSpace: "nowrap",
-                          }}
-                        >
-                          {idea.title}
-                        </div>
-                        <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-tertiary)", marginTop: 2 }}>
-                          {idea.category}
-                        </div>
+                {recentIdeas.map((idea) => (
+                  <button
+                    key={idea.id}
+                    type="button"
+                    className="me-row"
+                    onClick={() => onNavigate("ideas")}
+                    style={{ width: "100%", textAlign: "left" }}
+                  >
+                    <div style={{ minWidth: 0 }}>
+                      <div
+                        style={{
+                          fontWeight: 500,
+                          fontSize: "var(--text-base)",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {idea.title}
                       </div>
-                      <span className="me-badge" style={{ flexShrink: 0 }}>
-                        {shortStatus}
-                      </span>
+                      <div style={{ fontSize: "var(--text-xs)", color: "var(--ink-tertiary)" }}>
+                        {idea.category}
+                      </div>
                     </div>
-                  );
-                })}
+                    <span className="me-badge" style={{ flexShrink: 0 }}>
+                      {IDEA_STATUS_LABELS[idea.status]}
+                    </span>
+                  </button>
+                ))}
               </div>
             )}
           </section>
@@ -608,7 +761,7 @@ export function HomeView({ onNavigate }: HomeViewProps) {
           <section key={id} className="glass-surface me-card">
             <div className="me-card-header">
               <h2 className="me-card-title">
-                <Activity size={18} style={{ color: "var(--accent)" }} />
+                <Activity size={17} style={{ color: "var(--accent)" }} />
                 Actividad reciente
               </h2>
               <button
@@ -620,9 +773,18 @@ export function HomeView({ onNavigate }: HomeViewProps) {
               </button>
             </div>
             {recentActivity.length === 0 ? (
-              <p style={{ margin: 0, fontSize: "var(--text-sm)", color: "var(--ink-secondary)" }}>
-                Tus notas, logros, hitos y tareas completadas aparecerán aquí cronológicamente.
-              </p>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+                <p style={{ margin: 0, fontSize: "var(--text-sm)", color: "var(--ink-secondary)" }}>
+                  Sin actividad registrada.
+                </p>
+                <button
+                  type="button"
+                  className="me-btn me-btn-glass me-btn-sm"
+                  onClick={() => openQuickCapture("note")}
+                >
+                  <Plus size={13} /> Nota
+                </button>
+              </div>
             ) : (
               <div className="me-list">
                 {recentActivity.map((entry) => (
@@ -652,8 +814,18 @@ export function HomeView({ onNavigate }: HomeViewProps) {
     }
   };
 
+  const quickTitleByKind: Record<Exclude<QuickCaptureKind, null>, string> = {
+    idea: "Nueva idea rápida",
+    task: "Nueva tarea",
+    transaction: "Nuevo movimiento",
+    note: "Nueva nota diaria",
+  };
+
+  const quickCategories =
+    qTxType === "income" ? DEFAULT_INCOME_CATEGORIES : DEFAULT_EXPENSE_CATEGORIES;
+
   return (
-    <div className="me-view-enter" style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+    <div className="me-view-enter" style={{ display: "flex", flexDirection: "column", gap: 22 }}>
       {/* Whisper-Quiet Apple Hero Header */}
       <header className="me-page-header" style={{ marginBottom: 0, alignItems: "flex-end" }}>
         <div>
@@ -674,12 +846,12 @@ export function HomeView({ onNavigate }: HomeViewProps) {
         </button>
       </header>
 
-      {/* Unified Liquid Glass Quick Capture Strip */}
-      <div className="glass-surface me-quick-strip" role="group" aria-label="Accesos rápidos">
+      {/* Instant In-Place Quick Capture Dock (1 tap -> capture without losing context) */}
+      <div className="glass-surface me-quick-strip" role="group" aria-label="Captura rápida">
         <button
           type="button"
           className="me-quick-tile"
-          onClick={() => onNavigate("ideas")}
+          onClick={() => openQuickCapture("idea")}
         >
           <Lightbulb size={17} style={{ color: "var(--warning)" }} />
           <span>Idea</span>
@@ -687,7 +859,7 @@ export function HomeView({ onNavigate }: HomeViewProps) {
         <button
           type="button"
           className="me-quick-tile"
-          onClick={() => onNavigate("proyectos", "tareas")}
+          onClick={() => openQuickCapture("task")}
         >
           <CheckSquare size={17} style={{ color: "var(--accent)" }} />
           <span>Tarea</span>
@@ -695,7 +867,7 @@ export function HomeView({ onNavigate }: HomeViewProps) {
         <button
           type="button"
           className="me-quick-tile"
-          onClick={() => onNavigate("finanzas", "movimientos")}
+          onClick={() => openQuickCapture("transaction")}
         >
           <Wallet size={17} style={{ color: "var(--positive)" }} />
           <span>Movimiento</span>
@@ -703,7 +875,7 @@ export function HomeView({ onNavigate }: HomeViewProps) {
         <button
           type="button"
           className="me-quick-tile"
-          onClick={() => onNavigate("actividad")}
+          onClick={() => openQuickCapture("note")}
         >
           <Activity size={17} style={{ color: "var(--ink-primary)" }} />
           <span>Nota</span>
@@ -724,11 +896,168 @@ export function HomeView({ onNavigate }: HomeViewProps) {
         <div className="me-grid-2">{visibleModules.map((m) => renderModule(m.id))}</div>
       )}
 
+      {/* In-Place Quick Capture Modal */}
+      <GlassModal
+        open={quickKind !== null}
+        title={quickKind ? quickTitleByKind[quickKind] : ""}
+        onClose={() => setQuickKind(null)}
+        footer={
+          <>
+            <button
+              type="button"
+              className="me-btn me-btn-glass"
+              onClick={() => setQuickKind(null)}
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              form="me-quick-capture-form"
+              className="me-btn me-btn-primary"
+              disabled={quickSaving || !qTitle.trim() || (quickKind === "transaction" && !qAmount.trim())}
+            >
+              {quickSaving ? "Guardando…" : "Guardar"}
+            </button>
+          </>
+        }
+      >
+        <form
+          id="me-quick-capture-form"
+          onSubmit={handleQuickSave}
+          style={{ display: "flex", flexDirection: "column", gap: 14 }}
+        >
+          {quickKind === "transaction" && (
+            <>
+              <div className="glass-segmented" style={{ alignSelf: "flex-start" }}>
+                <button
+                  type="button"
+                  className="glass-segmented-btn"
+                  data-active={qTxType === "expense"}
+                  onClick={() => {
+                    setQTxType("expense");
+                    setQCategory("Alimentación");
+                  }}
+                >
+                  Gasto
+                </button>
+                <button
+                  type="button"
+                  className="glass-segmented-btn"
+                  data-active={qTxType === "income"}
+                  onClick={() => {
+                    setQTxType("income");
+                    setQCategory("Nómina");
+                  }}
+                >
+                  Ingreso
+                </button>
+              </div>
+              <div className="me-grid-2">
+                <label className="me-field">
+                  <span className="me-label">Importe ({currency})</span>
+                  <input
+                    className="me-input tabular"
+                    type="text"
+                    inputMode="decimal"
+                    required
+                    autoFocus
+                    value={qAmount}
+                    onChange={(e) => setQAmount(e.target.value)}
+                    placeholder="0,00"
+                  />
+                </label>
+                <label className="me-field">
+                  <span className="me-label">Categoría</span>
+                  <select
+                    className="me-select"
+                    value={qCategory}
+                    onChange={(e) => setQCategory(e.target.value)}
+                  >
+                    {quickCategories.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            </>
+          )}
+
+          <label className="me-field">
+            <span className="me-label">
+              {quickKind === "transaction" ? "Concepto" : "Título"}
+            </span>
+            <input
+              className="me-input"
+              type="text"
+              required
+              autoFocus={quickKind !== "transaction"}
+              value={qTitle}
+              onChange={(e) => setQTitle(e.target.value)}
+              placeholder={
+                quickKind === "idea"
+                  ? "¿Qué tienes en mente?"
+                  : quickKind === "task"
+                    ? "¿Qué necesitas hacer?"
+                    : quickKind === "transaction"
+                      ? "Ej. Compra supermercado"
+                      : "¿Qué quieres recordar hoy?"
+              }
+            />
+          </label>
+
+          {quickKind === "task" && (
+            <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
+              <label className="me-field" style={{ flex: "1 1 160px" }}>
+                <span className="me-label">Fecha</span>
+                <input
+                  className="me-input"
+                  type="date"
+                  value={qDueDate}
+                  onChange={(e) => setQDueDate(e.target.value)}
+                />
+              </label>
+              <label
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 8,
+                  fontSize: "var(--text-sm)",
+                  marginTop: 18,
+                  cursor: "pointer",
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={qTodayPriority}
+                  onChange={(e) => setQTodayPriority(e.target.checked)}
+                />
+                Prioridad de hoy
+              </label>
+            </div>
+          )}
+
+          {(quickKind === "idea" || quickKind === "note") && (
+            <label className="me-field">
+              <span className="me-label">Detalles (opcional)</span>
+              <textarea
+                className="me-textarea"
+                rows={3}
+                value={qNote}
+                onChange={(e) => setQNote(e.target.value)}
+                placeholder="Añade contexto si lo necesitas…"
+              />
+            </label>
+          )}
+        </form>
+      </GlassModal>
+
       {/* Dashboard Customizer Sheet */}
       <GlassModal
         open={customizeOpen}
         title="Personalizar Inicio"
-        subtitle="Reordena u oculta los módulos de tu pantalla principal."
+        subtitle="Elige qué módulos ves y en qué orden."
         onClose={() => setCustomizeOpen(false)}
         footer={
           <>
@@ -744,11 +1073,28 @@ export function HomeView({ onNavigate }: HomeViewProps) {
               className="me-btn me-btn-primary"
               onClick={saveDashboardLayout}
             >
-              Guardar distribución
+              Guardar
             </button>
           </>
         }
       >
+        <div style={{ display: "flex", gap: 8, marginBottom: 4 }}>
+          <button
+            type="button"
+            className="me-btn me-btn-glass me-btn-sm"
+            onClick={() => applyPreset("essential")}
+          >
+            Vista esencial (4)
+          </button>
+          <button
+            type="button"
+            className="me-btn me-btn-glass me-btn-sm"
+            onClick={() => applyPreset("full")}
+          >
+            Vista completa (8)
+          </button>
+        </div>
+
         <div className="me-list">
           {draftModules.map((mod, idx) => (
             <div key={mod.id} className="me-row">

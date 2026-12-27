@@ -361,32 +361,34 @@ export function FinanceView({
   return (
     <div className="me-view-enter" style={{ display: "flex", flexDirection: "column", gap: 18 }}>
       <header className="me-page-header" style={{ marginBottom: 0 }}>
-        <div>
-          <p className="me-eyebrow">Control financiero manual</p>
-          <h1 className="me-title">Finanzas</h1>
-        </div>
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <button
-            type="button"
-            className="me-btn me-btn-glass me-btn-sm"
-            onClick={() => openNewTransaction("income")}
-          >
-            <ArrowDownLeft size={14} style={{ color: "var(--positive)" }} /> Ingreso
-          </button>
-          <button
-            type="button"
-            className="me-btn me-btn-primary me-btn-sm"
-            onClick={() => openNewTransaction("expense")}
-          >
-            <ArrowUpRight size={14} /> Gasto
-          </button>
-          <button
-            type="button"
-            className="me-btn me-btn-glass me-btn-sm"
-            onClick={openNewSubscription}
-          >
-            <Repeat size={14} /> Suscripción
-          </button>
+        <h1 className="me-title">Finanzas</h1>
+        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          {activeSubTab === "suscripciones" || activeSubTab === "calendario" ? (
+            <button
+              type="button"
+              className="me-btn me-btn-primary me-btn-sm"
+              onClick={openNewSubscription}
+            >
+              <Plus size={15} /> Suscripción
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="me-btn me-btn-glass me-btn-sm"
+                onClick={openNewSubscription}
+              >
+                <Repeat size={14} /> Suscripción
+              </button>
+              <button
+                type="button"
+                className="me-btn me-btn-primary me-btn-sm"
+                onClick={() => openNewTransaction("expense")}
+              >
+                <Plus size={15} /> Movimiento
+              </button>
+            </>
+          )}
         </div>
       </header>
 
@@ -462,65 +464,84 @@ export function FinanceView({
       {/* ---------------- RESUMEN ---------------- */}
       {activeSubTab === "resumen" && (
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-          <div className="me-grid-4">
-            <div className="glass-surface me-card-compact">
-              <div className="me-kpi-label">
-                <span>Ingresos reales</span>
-                <ArrowDownLeft size={14} style={{ color: "var(--positive)" }} />
+          {/* Signature Apple Wallet-Style Unified Balance Card */}
+          <section
+            className="glass-surface me-card"
+            style={{ display: "flex", flexDirection: "column", gap: 18 }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap" }}>
+              <div>
+                <div className="me-kpi-label">Balance neto real · {formatMonthLabel(selectedMonth)}</div>
+                <div
+                  className="me-kpi-value tabular"
+                  style={{
+                    fontSize: "clamp(1.9rem, 5vw, 2.35rem)",
+                    color: monthSummary.netBalance < 0 ? "var(--danger)" : "var(--ink-primary)",
+                  }}
+                >
+                  {formatCurrency(monthSummary.netBalance, defaultCurrency)}
+                </div>
               </div>
-              <div className="me-kpi-value tabular" style={{ color: "var(--positive)" }}>
-                {formatCurrency(monthSummary.realIncome, defaultCurrency)}
-              </div>
-              <div className="me-kpi-sub">
-                Mes ant.: {formatCurrency(prevMonthSummary.realIncome, defaultCurrency)}
-              </div>
-            </div>
-
-            <div className="glass-surface me-card-compact">
-              <div className="me-kpi-label">
-                <span>Gastos reales</span>
-                <ArrowUpRight size={14} style={{ color: "var(--danger)" }} />
-              </div>
-              <div className="me-kpi-value tabular" style={{ color: "var(--danger)" }}>
-                {formatCurrency(monthSummary.realExpenses, defaultCurrency)}
-              </div>
-              <div className="me-kpi-sub">
-                Recurrentes reg.: {formatCurrency(monthSummary.recurringExpensesInMonth, defaultCurrency)}
-              </div>
-            </div>
-
-            <div className="glass-surface me-card-compact">
-              <div className="me-kpi-label">
-                <span>Balance neto</span>
-                <Wallet size={14} style={{ color: "var(--accent)" }} />
-              </div>
-              <div
-                className="me-kpi-value tabular"
-                style={{
-                  color: monthSummary.netBalance < 0 ? "var(--danger)" : "var(--ink-primary)",
-                }}
+              <span
+                className={`me-badge tabular ${
+                  netDelta > 0 ? "me-badge-positive" : netDelta < 0 ? "me-badge-danger" : ""
+                }`}
               >
-                {formatCurrency(monthSummary.netBalance, defaultCurrency)}
-              </div>
-              <div className="me-kpi-sub tabular">
-                Vs. mes ant.: {netDelta >= 0 ? "+" : ""}
-                {formatCurrency(netDelta, defaultCurrency)}
-              </div>
+                {netDelta >= 0 ? "+" : ""}
+                {formatCurrency(netDelta, defaultCurrency)} vs. mes ant.
+              </span>
             </div>
 
-            <div className="glass-surface me-card-compact">
-              <div className="me-kpi-label">
-                <span>Suscripciones / mes</span>
-                <Repeat size={14} style={{ color: "var(--warning)" }} />
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fit, minmax(135px, 1fr))",
+                gap: 14,
+                paddingTop: 14,
+                borderTop: "0.5px solid var(--divider)",
+              }}
+            >
+              <div>
+                <div className="me-kpi-label" style={{ marginBottom: 4, justifyContent: "flex-start", gap: 5 }}>
+                  <ArrowDownLeft size={13} style={{ color: "var(--positive)" }} /> Ingresos
+                </div>
+                <div className="tabular" style={{ fontWeight: 700, fontSize: "1.15rem", color: "var(--positive)" }}>
+                  {formatCurrency(monthSummary.realIncome, defaultCurrency)}
+                </div>
+                <div className="me-kpi-sub">
+                  Ant.: {formatCurrency(prevMonthSummary.realIncome, defaultCurrency)}
+                </div>
               </div>
-              <div className="me-kpi-value tabular">
-                {formatCurrency(subSummary.monthlyNormalizedTotal, defaultCurrency)}
+
+              <div>
+                <div className="me-kpi-label" style={{ marginBottom: 4, justifyContent: "flex-start", gap: 5 }}>
+                  <ArrowUpRight size={13} style={{ color: "var(--danger)" }} /> Gastos
+                </div>
+                <div className="tabular" style={{ fontWeight: 700, fontSize: "1.15rem", color: "var(--danger)" }}>
+                  {formatCurrency(monthSummary.realExpenses, defaultCurrency)}
+                </div>
+                <div className="me-kpi-sub">
+                  Recurrentes: {formatCurrency(monthSummary.recurringExpensesInMonth, defaultCurrency)}
+                </div>
               </div>
-              <div className="me-kpi-sub tabular">
-                Normalizado · {formatCurrency(subSummary.annualNormalizedTotal, defaultCurrency)}/año
-              </div>
+
+              <button
+                type="button"
+                onClick={() => onChangeSubTab("suscripciones")}
+                style={{ textAlign: "left", padding: 0, cursor: "pointer" }}
+              >
+                <div className="me-kpi-label" style={{ marginBottom: 4, justifyContent: "flex-start", gap: 5 }}>
+                  <Repeat size={13} style={{ color: "var(--warning)" }} /> Suscripciones / mes
+                </div>
+                <div className="tabular" style={{ fontWeight: 700, fontSize: "1.15rem", color: "var(--ink-primary)" }}>
+                  {formatCurrency(subSummary.monthlyNormalizedTotal, defaultCurrency)}
+                </div>
+                <div className="me-kpi-sub tabular">
+                  {formatCurrency(subSummary.annualNormalizedTotal, defaultCurrency)}/año
+                </div>
+              </button>
             </div>
-          </div>
+          </section>
 
           {monthSummary.hasOtherCurrencies && (
             <div

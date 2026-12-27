@@ -10,6 +10,7 @@ import {
   Paperclip,
   Plus,
   Search,
+  SlidersHorizontal,
   Trash2,
 } from "lucide-react";
 import { useMeData } from "../../context/MeDataContext";
@@ -63,6 +64,7 @@ export function ActivityView() {
   const [subTab, setSubTab] = useState<ActivitySubTab>("timeline");
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState<ActivityEntryType | "todas">("todas");
+  const [filtersOpen, setFiltersOpen] = useState(false);
 
   // Calendar state
   const [calMonth, setCalMonth] = useState<string>(() => getMonthKey());
@@ -271,16 +273,13 @@ export function ActivityView() {
   return (
     <div className="me-view-enter" style={{ display: "flex", flexDirection: "column", gap: 18 }}>
       <header className="me-page-header" style={{ marginBottom: 0 }}>
-        <div>
-          <p className="me-eyebrow">Memoria y evolución personal</p>
-          <h1 className="me-title">Actividad</h1>
-        </div>
+        <h1 className="me-title">Actividad</h1>
         <button
           type="button"
           className="me-btn me-btn-primary me-btn-sm"
           onClick={() => openCreateEntry(getTodayIso())}
         >
-          <Plus size={15} /> Nuevo registro
+          <Plus size={15} /> Nueva nota
         </button>
       </header>
 
@@ -293,7 +292,7 @@ export function ActivityView() {
           data-active={subTab === "timeline"}
           onClick={() => setSubTab("timeline")}
         >
-          Línea temporal
+          Historial
         </button>
         <button
           type="button"
@@ -320,37 +319,56 @@ export function ActivityView() {
       {/* ---------------- TIMELINE ---------------- */}
       {subTab === "timeline" && (
         <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-          <div className="me-search-bar">
-            <Search size={16} style={{ color: "var(--ink-tertiary)" }} />
-            <input
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Buscar notas, logros, decisiones o aprendizajes…"
-            />
-          </div>
-
-          <div className="me-chips">
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            <div className="me-search-bar" style={{ flex: 1 }}>
+              <Search size={16} style={{ color: "var(--ink-tertiary)" }} />
+              <input
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Buscar en tu historial…"
+              />
+            </div>
             <button
               type="button"
-              className="me-chip"
-              data-active={typeFilter === "todas"}
-              onClick={() => setTypeFilter("todas")}
+              className="me-btn me-btn-glass me-btn-sm"
+              onClick={() => setFiltersOpen((v) => !v)}
+              aria-expanded={filtersOpen}
+              style={{
+                color: typeFilter !== "todas" ? "var(--accent)" : undefined,
+                borderColor: typeFilter !== "todas" ? "var(--accent-ring)" : undefined,
+              }}
             >
-              Todas ({activities.length})
+              <SlidersHorizontal size={14} />
+              {typeFilter !== "todas" ? ACTIVITY_TYPE_LABELS[typeFilter] : "Filtrar"}
             </button>
-            {ALL_ENTRY_TYPES.map((t) => (
-              <button
-                key={t}
-                type="button"
-                className="me-chip"
-                data-active={typeFilter === t}
-                onClick={() => setTypeFilter(t)}
-              >
-                {ACTIVITY_TYPE_LABELS[t]}
-              </button>
-            ))}
           </div>
+
+          {(filtersOpen || typeFilter !== "todas") && (
+            <div className="glass-subtle" style={{ padding: 12 }}>
+              <div className="me-chips">
+                <button
+                  type="button"
+                  className="me-chip"
+                  data-active={typeFilter === "todas"}
+                  onClick={() => setTypeFilter("todas")}
+                >
+                  Todas ({activities.length})
+                </button>
+                {ALL_ENTRY_TYPES.map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    className="me-chip"
+                    data-active={typeFilter === t}
+                    onClick={() => setTypeFilter(t)}
+                  >
+                    {ACTIVITY_TYPE_LABELS[t]}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           {groupedTimeline.length === 0 ? (
             <EmptyState

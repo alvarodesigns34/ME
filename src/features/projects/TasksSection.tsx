@@ -138,12 +138,9 @@ export function TasksSection() {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
       <header className="me-page-header" style={{ marginBottom: 0 }}>
-        <div>
-          <p className="me-eyebrow">Organización diaria</p>
-          <h1 className="me-title">{filter === "hoy" ? "Hoy" : "Tareas"}</h1>
-        </div>
+        <h1 className="me-title">{filter === "hoy" ? "Hoy" : "Tareas"}</h1>
         <button type="button" className="me-btn me-btn-primary me-btn-sm" onClick={openCreate}>
-          <Plus size={15} /> Nueva tarea
+          <Plus size={15} /> Nueva
         </button>
       </header>
 
